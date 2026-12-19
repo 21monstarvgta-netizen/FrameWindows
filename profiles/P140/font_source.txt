@@ -56,6 +56,7 @@ Sub main()
         If x>w*0.85/(0.69*Len(key)+0.45) Then x=w*0.85/(0.69*Len(key)+0.45)
         x=Int(x*2+0.000001)/2
         If x<1 Then x=1
+        If a.GetLeaderCount>0 Then x=3.5
        End If
        notes.Add a
        heights.Add x
@@ -79,6 +80,7 @@ Sub main()
   targetHeight=CDbl(heights(i))
   If mm=0 And targetHeight>smallest+0.5 Then targetHeight=smallest+0.5
   Set a=notes(i)
+  If mm=0 And a.GetLeaderCount>0 Then targetHeight=3.5
   Set n=a.GetSpecificAnnotation
   Set fmt=a.GetTextFormat(0)
   fmt.CharHeight=targetHeight/1000#

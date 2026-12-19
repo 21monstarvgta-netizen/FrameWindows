@@ -232,7 +232,7 @@ Sub main()
         End If
         labelSize = windowFont
         If labelSize <= 0 Then labelSize = FitOpeningLabelSize(pw19, ph19, viewScale, CStr(w(2)))
-        AddNote doc, drw, views(ix), CStr(w(2)), nx19, ny19, labelSize
+        If UBound(w) < 13 Then AddNote doc, drw, views(ix), CStr(w(2)), nx19, ny19, labelSize
         partial22 = (UBound(w) >= 13)
         For pass22 = 0 To IIf(partial22, 1, 0)
         If pass22 = 1 Then
@@ -261,7 +261,7 @@ Sub main()
                 If room26 < 0.009 Then lineY = wy - dy19 * ((y1 - y0) / 2# - 0.005)
             End If
             stage = "Panel " & CStr(w(2))
-            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19, shortX26, shortY26
+            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19, shortX26, shortY26, CStr(w(2)), windowFont, room26
             GoTo panelDone26
         ElseIf partial22 Then
             If Abs(dx19) > 0.5 Then drawV = False Else drawH = False
@@ -582,7 +582,7 @@ Private Sub PanelDim22(doc As Object, seg As Object, ByVal hor As Boolean, ByVal
     doc.ClearSelection2 True
 End Sub
 
-Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double, ByVal shortX26 As Double, ByVal shortY26 As Double)
+Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double, ByVal shortX26 As Double, ByVal shortY26 As Double, ByVal caption27 As String, ByVal font27 As Double, ByVal gap27 As Double)
     Dim app As Object, sm As Object, sketch22 As Object, tr As Variant, k As Double
     Dim u(0 To 4) As Double, v22(0 To 4) As Double, ln(0 To 3) As Object
     Dim j As Long, x As Double, y As Double, h As Long, v As Long, reason As String
@@ -642,6 +642,19 @@ Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal 
         If j <> free22 Then Tie22 doc, vw, ln(j), support(j), True
     Next j
     Tie22 doc, vw, ln(free22), ln((free22+2) Mod 4), False
+    Dim ax27 As Double, ay27 As Double, tx27 As Double, ty27 As Double, offset27 As Double
+    ax27 = cx - dirX * width22 * k / 2#
+    ay27 = cy - dirY * height22 * k / 2#
+    If font27 <= 0 Then font27 = 0.0035
+    offset27 = MaxDouble(0.009, MinDouble(gap27 * 0.65, 0.018))
+    If Abs(dirX) > 0.5 Then
+        tx27 = ax27 - dirX * MaxDouble(offset27, 0.008 + Len(caption27) * font27 * 0.34)
+        ty27 = cy + MaxDouble(0.004, MinDouble(0.009, height22 * k * 0.21))
+    Else
+        tx27 = cx + MaxDouble(0.006, MinDouble(0.012, width22 * k * 0.21))
+        ty27 = ay27 - dirY * offset27
+    End If
+    PanelNote27 doc, drw, vw, ln(free22), caption27, font27, ax27, ay27, tx27, ty27
     GoTo done22
 fail22:
     reason = Err.Description
@@ -1137,5 +1150,26 @@ Private Sub AddRemovableNote(doc As Object, drw As Object, view As Object, x As 
     ann.SetArrowHeadStyleAtIndex 0, 1
     AttachToView doc, drw, view, ann
     If ann.GetLeaderCount < 1 Or ann.GetAttachedEntityCount3 < 1 Then Err.Raise 5, , "Missing rail leader: " & componentName
+    doc.ClearSelection2 True
+End Sub
+
+Private Sub PanelNote27(doc As Object, drw As Object, vw As Object, edge27 As Object, ByVal caption As String, ByVal size27 As Double, ByVal px As Double, ByVal py As Double, ByVal tx As Double, ByVal ty As Double)
+    Dim sd As Object, note As Object, ann As Object, fmt As Object
+    doc.ClearSelection2 True
+    Set sd = doc.SelectionManager.CreateSelectData
+    sd.X = px: sd.Y = py: sd.Z = 0#
+    If Not edge27.Select4(False, sd) Then Err.Raise 5, , "Cannot select panel edge"
+    Set note = doc.InsertNote(caption)
+    If note Is Nothing Then Err.Raise 5, , "Cannot insert panel label"
+    Set ann = note.GetAnnotation
+    If ann.SetLeader3(2, 0, False, False, False, False) <> 0 Then Err.Raise 5, , "Cannot set panel leader"
+    Set fmt = ann.GetTextFormat(0)
+    fmt.CharHeight = size27
+    ann.SetTextFormat 0, False, fmt
+    note.SetTextJustification 2
+    ann.SetPosition2 tx, ty, 0#
+    ann.SetArrowHeadStyleAtIndex 0, 1
+    AttachToView doc, drw, vw, ann
+    If ann.GetLeaderCount < 1 Or ann.GetAttachedEntityCount3 < 1 Or ann.IsDangling Then Err.Raise 5, , "Detached panel leader"
     doc.ClearSelection2 True
 End Sub
