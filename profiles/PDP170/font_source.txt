@@ -1,0 +1,101 @@
+Option Explicit
+Sub main()
+ On Error GoTo fail
+ Dim doc As Object,v As Object,a As Object,n As Object,fmt As Object,tf As Variant
+ Dim path As String, model As String, line As String,fields As Variant, labels As Object
+ Dim ratioView As Double,mm As Double,h As Double,w As Double,x As Double,y As Double
+ Dim key As String,i As Long,j As Long,cnt As Long,msg As String, sheet As String
+ Dim notes As Collection, heights As Collection, p As Variant, dx As Double,dy As Double
+ Set doc=Application.SldWorks.ActiveDoc
+ If doc Is Nothing Then Err.Raise 5, , "Откройте чертёж"
+ If doc.GetType<>3 Then Err.Raise 5, , "Активируйте чертёж SolidWorks"
+ sheet=doc.GetCurrentSheet.GetName
+ If Left$(sheet,5)<>"ОКНА_" Then Err.Raise 5, , "Выберите лист ОКНА_"
+ path="__ROOT__"
+ Set labels=CreateObject("Scripting.Dictionary")
+ Set notes=New Collection
+ Set heights=New Collection
+ Open path & "\font.tsv" For Input As #1
+ Line Input #1,model
+ Line Input #1,line
+ mm=Val(line)
+ Do Until EOF(1)
+  Line Input #1,line
+  fields=Split(line,vbTab)
+  If labels.Exists(fields(0)) Then Err.Raise 5, , "Повтор имени " & fields(0)
+  labels.Add fields(0),fields
+ Loop
+ Close #1
+ Set v=doc.GetFirstView
+ Do
+  Set v=v.GetNextView
+  If v Is Nothing Then Exit Do
+  If StrComp(v.GetReferencedModelName,model,vbTextCompare)=0 Then
+   tf=v.ModelToViewTransform.ArrayData
+   ratioView=v.ScaleDecimal
+   Set a=v.GetFirstAnnotation3
+   Do While Not a Is Nothing
+    If a.GetType=6 Then
+     Set n=a.GetSpecificAnnotation
+     key=n.GetText
+     If labels.Exists(key) Then
+      fields=labels(key)
+      w=0:h=0:dx=tf(9):dy=tf(10)
+      For j=0 To 2
+       w=w+Abs(tf(3*j))*Val(fields(j+4))*ratioView
+       h=h+Abs(tf(3*j+1))*Val(fields(j+4))*ratioView
+       dx=dx+tf(3*j)*Val(fields(j+1))*tf(12)/1000#
+       dy=dy+tf(3*j+1)*Val(fields(j+1))*tf(12)/1000#
+      Next j
+      p=a.GetPosition
+      If Len(key)>0 Then
+       x=mm
+       If x=0 Then
+        x=9
+        If x>h*0.46 Then x=h*0.46
+        If x>w*0.85/(0.69*Len(key)+0.45) Then x=w*0.85/(0.69*Len(key)+0.45)
+        x=Int(x*2+0.000001)/2
+        If x<1 Then x=1
+       End If
+       notes.Add a
+       heights.Add x
+       labels.Remove key
+      End If
+     End If
+    End If
+    Set a=a.GetNext3
+   Loop
+  End If
+ Loop
+ If notes.Count=0 Then Err.Raise 5, , "Проверьте сборку, имена окон и активный лист"
+ Dim smallest As Double, targetHeight As Double
+ smallest=9
+ If mm=0 Then
+  For i=1 To notes.Count
+   If CDbl(heights(i))<smallest Then smallest=CDbl(heights(i))
+  Next i
+ End If
+ For i=1 To notes.Count
+  targetHeight=CDbl(heights(i))
+  If mm=0 And targetHeight>smallest+0.5 Then targetHeight=smallest+0.5
+  Set a=notes(i)
+  Set n=a.GetSpecificAnnotation
+  Set fmt=a.GetTextFormat(0)
+  fmt.CharHeight=targetHeight/1000#
+  a.SetTextFormat 0, False, fmt
+  Set fmt=a.GetTextFormat(0)
+  If Abs(fmt.CharHeight*1000#-targetHeight)>0.02 Then Err.Raise 5, , "Не удалось изменить " & n.GetText
+  cnt=cnt+1
+ Next i
+ doc.GraphicsRedraw2
+ msg="OK|" & cnt & "|" & labels.Count
+ GoTo finish
+fail:
+ msg="ERROR|" & Err.Description & " (" & cnt & ")"
+finish:
+ On Error Resume Next
+ Close #1
+ Open "__ROOT__\font.status" For Output As #2
+ Print #2,msg
+ Close #2
+End Sub

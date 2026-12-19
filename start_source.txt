@@ -1,0 +1,182 @@
+Option Explicit
+
+' FrameWindows 0.1. Read-only geometry export and local recognition.
+' Supported model: orthogonal profile frame. See README.txt.
+Sub main()
+    On Error GoTo failed
+    Dim app As Object, doc As Object, view As Object, c As Object
+    Dim cs As Variant, i As Long, f As Integer, exportLog As Integer
+    Dim folder As String, python As String, command As String, code As Long
+    Dim drawingPath As String, modelPath As String, sourceDoc As Object
+    Dim shell As Object, line As String, errors As Long, count As Long
+    Set app = Application.SldWorks
+    Set doc = app.ActiveDoc
+    Set sourceDoc = doc
+    If doc Is Nothing Then Err.Raise 5, , "Open a frame assembly or its drawing."
+    If doc.GetType = 3 Then
+        Set view = doc.GetFirstView
+        Set view = view.GetNextView
+        If view Is Nothing Then Err.Raise 5, , "No model view on the active sheet."
+        Set doc = view.ReferencedDocument
+        If doc Is Nothing Then Err.Raise 5, , "Open the drawing's referenced assembly first."
+    End If
+    If doc.GetType <> 2 Then Err.Raise 5, , "The model must be an assembly."
+    If sourceDoc.GetType = 3 Then
+        drawingPath = sourceDoc.GetPathName
+    Else
+        modelPath = doc.GetPathName
+        If InStrRev(modelPath, ".") = 0 Then Err.Raise 5, , "Save the frame assembly first."
+        drawingPath = Left$(modelPath, InStrRev(modelPath, ".")) & "SLDDRW"
+    End If
+    If Dir(drawingPath) = "" Then drawingPath = ""
+    Set shell = CreateObject("WScript.Shell")
+PickProfile14:
+    count = 0: errors = 0
+    command = Chr$(34) & "__PYTHON__" & Chr$(34) & " " & Chr$(34) & "__ROOT__\choose.py" & Chr$(34)
+    code = shell.Run(command, 0, True)
+    If code=0 Or code=106 Then Exit Sub
+    code = code - 100
+    If code<1 Or code>5 Then Err.Raise 5, , "Cannot start profile picker"
+    folder = "__ROOT__\profiles\" & Choose(code,"P140","P150","P170","PDP155","PDP170")
+    f = FreeFile
+    Open folder & "\source_drawing.txt" For Output As #f
+    Print #f, drawingPath
+    Close #f
+    f = FreeFile
+    Open folder & "\source_assembly.txt" For Output As #f
+    Print #f, doc.GetPathName
+    Close #f
+    ' Preserve the exact model-view rotation, including roll.
+    Dim cameraValues As Variant, cameraIndex As Long, cameraLine As String
+    cameraValues = doc.ActiveView.Orientation3.ArrayData
+    cameraLine = ""
+    For cameraIndex = 0 To 8
+        If cameraIndex > 0 Then cameraLine = cameraLine & ";"
+        cameraLine = cameraLine & Replace(CStr(cameraValues(cameraIndex)), ",", ".")
+    Next cameraIndex
+    f = FreeFile
+    Open folder & "\camera.txt" For Output As #f
+    Print #f, cameraLine
+    Close #f
+    f = FreeFile
+    Open folder & "\components.tsv" For Output As #f
+    If doc.GetLightWeightComponentCount > 0 Then
+        code = doc.ResolveAllLightWeightComponents(True)
+        If doc.GetLightWeightComponentCount > 0 Then Err.Raise 5, , "Resolve lightweight components first."
+    End If
+    cs = doc.GetComponents(False)
+    For i = LBound(cs) To UBound(cs)
+        Set c = cs(i)
+        Print #f, CStr(i) & vbTab & c.Name2 & vbTab & c.GetPathName & vbTab & c.ReferencedConfiguration
+    Next i
+    Close #f
+    python = ""
+    If Dir(folder & "\python-path.txt") <> "" Then
+        f = FreeFile
+        Open folder & "\python-path.txt" For Input As #f
+        Line Input #f, python
+        Close #f
+    End If
+    If Dir(python) = "" Then Err.Raise 5, , "Set the Python 3 path in python-path.txt."
+    f = FreeFile
+    Open folder & "\geometry.csv" For Output As #f
+    Print #f, "# FrameWindows 0.1;mm;" & Format$(Now, "yyyy-mm-dd hh:nn:ss")
+    exportLog = FreeFile
+    Open folder & "\export.log" For Output As #exportLog
+    If Not IsArray(cs) Then Err.Raise 5, , "No assembly components."
+    For i = LBound(cs) To UBound(cs)
+        Set c = cs(i)
+        If Not ExportComponent(c, i, f, exportLog, count) Then errors = errors + 1
+    Next i
+    Print #exportLog, "Exported bodies: " & CStr(count) & "; component errors: " & CStr(errors)
+    Close #f
+    Close #exportLog
+    If errors > 0 Then Err.Raise 5, , "Incomplete geometry: see export.log. Resolve unloaded components and retry."
+    Set shell = CreateObject("WScript.Shell")
+    command = Chr$(34) & python & Chr$(34) & " " & Chr$(34) & folder & "\recognize.py" & Chr$(34)
+    code = shell.Run(command, 0, True)
+    If code >= 41 And code <= 46 Then
+        MsgBox "По деталям сборки ожидается " & Choose(code-40,"P140-25","P150-45","P170-50","PDP 155-45/60","PDP170-50","P170-50 / PDP170-50") & ". Выберите профиль повторно.", vbExclamation, "FrameWindows"
+        GoTo PickProfile14
+    End If
+    If code <> 0 Then Err.Raise 5, , "Recognition failed: see error.txt."
+    f = FreeFile
+    Open folder & "\status.txt" For Input As #f
+    Line Input #f, line
+    Close #f
+    ' The browser bridge starts the drawing macro when the user clicks the button.
+    Exit Sub
+failed:
+    Dim message As String
+    message = Err.Description
+    On Error Resume Next
+    Close
+    MsgBox message, vbExclamation, "FrameWindows - failed"
+End Sub
+
+Private Function ExportComponent(c As Object, index As Long, f As Integer, exportLog As Integer, ByRef count As Long) As Boolean
+    On Error GoTo failed
+    Dim bodies As Variant, info As Variant, verts As Variant, p As Variant, t As Variant
+    Dim body As Object, vertex As Object, model As Object
+    Dim j As Long, k As Long, a As Long, row As String, value As Double
+    Dim dx As Double, dy As Double, dz As Double, ex As Double, ey As Double, ez As Double
+    ExportComponent = True
+    If c.IsSuppressed Then
+        Print #exportLog, "Component " & CStr(index) & ": suppressed; excluded"
+        Exit Function
+    End If
+    Set model = c.GetModelDoc2
+    If Not model Is Nothing Then
+        If model.GetType = 2 Then Exit Function
+    End If
+    bodies = c.GetBodies3(0, info)
+    If Not IsArray(bodies) Then Err.Raise 5, , "No resolved solid bodies"
+    t = c.Transform2.ArrayData
+    For j = LBound(bodies) To UBound(bodies)
+        Set body = bodies(j)
+        verts = body.GetVertices
+        If Not IsArray(verts) Then
+            Print #exportLog, "Component " & CStr(index) & " body " & CStr(j) & ": extreme points used (no vertices)"
+            For k = 0 To 5
+                dx = 0: dy = 0: dz = 0
+                Select Case k
+                    Case 0: dx = -1
+                    Case 1: dx = 1
+                    Case 2: dy = -1
+                    Case 3: dy = 1
+                    Case 4: dz = -1
+                    Case 5: dz = 1
+                End Select
+                bExtreme body, dx, dy, dz, ex, ey, ez
+                p = Array(ex, ey, ez)
+                row = CStr(index) & ":" & CStr(j)
+                For a = 0 To 2
+                    value = (CDbl(p(0)) * CDbl(t(a)) + CDbl(p(1)) * CDbl(t(a + 3)) + CDbl(p(2)) * CDbl(t(a + 6))) * CDbl(t(12)) + CDbl(t(a + 9))
+                    row = row & ";" & Replace(CStr(value * 1000#), ",", ".")
+                Next a
+                Print #f, row
+            Next k
+        Else
+        For k = LBound(verts) To UBound(verts)
+            Set vertex = verts(k)
+            p = vertex.GetPoint
+            row = CStr(index) & ":" & CStr(j)
+            For a = 0 To 2
+                value = (CDbl(p(0)) * CDbl(t(a)) + CDbl(p(1)) * CDbl(t(a + 3)) + CDbl(p(2)) * CDbl(t(a + 6))) * CDbl(t(12)) + CDbl(t(a + 9))
+                row = row & ";" & Replace(CStr(value * 1000#), ",", ".")
+            Next a
+            Print #f, row
+        Next k
+        End If
+        count = count + 1
+    Next j
+    Exit Function
+failed:
+    Print #exportLog, "Component " & CStr(index) & ": ERROR " & CStr(Err.Number)
+    ExportComponent = False
+End Function
+
+Private Sub bExtreme(b As Object, dx As Double, dy As Double, dz As Double, ByRef x As Double, ByRef y As Double, ByRef z As Double)
+    If Not b.GetExtremePoint(dx, dy, dz, x, y, z) Then Err.Raise 5, , "Cannot obtain extreme point"
+End Sub
+

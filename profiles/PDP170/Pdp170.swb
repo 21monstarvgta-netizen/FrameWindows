@@ -1,0 +1,1126 @@
+Option Explicit
+
+Private Const MM As Double = 0.001
+Private edgeCache As Object
+Private depthRules As Object
+Private frameLo(0 To 2) As Double, frameHi(0 To 2) As Double
+
+Sub main()
+    On Error GoTo failed
+    Dim sw As Object, doc As Object, drw As Object, oldSheet As Object, sh As Object
+    Dim path As String, st As Object, line As String, a As Variant, ws As Collection
+    Dim frame As String, service As String, connection As String, face As String
+    Dim f(0 To 5) As String, axis(0 To 5) As Integer, planes(0 To 5) As Double
+    Dim bounds(0 To 5, 0 To 3) As Double, ix As Integer, i As Long, j As Long
+    Dim paper As Variant, paperW As Double, paperH As Double, modelPath As String
+    Dim names(0 To 5) As String, centersX(0 To 5) As Double, centersY(0 To 5) As Double
+    Dim widths(0 To 5) As Double, heights(0 To 5) As Double, row As Variant
+    Dim viewScale As Double, rowWidth As Double, rowHeight As Double, vertical As Double, gap As Double
+    Dim x As Double, y As Double, sheetName As String, view As Object, w As Variant
+    Dim views(0 To 5) As Object
+    Dim centerWorld(0 To 2) As Double, faceX As Double, faceY As Double
+    Dim template As String, templateType As Long, paperSize As Long, ok As Boolean
+    Dim profile As String, topFace As String, bottomFace As String
+    Dim laneRecords As Collection, lanePick As Long
+    Dim maxTop(0 To 5) As Long, maxBottom(0 To 5) As Long, maxLeft(0 To 5) As Long, maxRight(0 To 5) As Long
+    profile = "P140-25": topFace = "Y+": bottomFace = "Y-"
+    Dim failureMessage As String, stage As String
+    Dim projectionH(0 To 5) As Variant, projectionV(0 To 5) As Variant
+    Dim upNormal As Variant, frontNormal As Variant, rightNormal As Variant, fn As Variant
+    Dim upperIx As Long, lowerIx As Long, uvAxes As Variant, spanA As Double, spanB As Double
+    Dim tx As Variant, mappedUp As Variant, mappedCenter As Variant, oldPosition As Variant, newPosition As Variant
+    Dim rotation As Double, mu As Object, mp As Object
+
+    Set sw = Application.SldWorks
+    Set doc = sw.ActiveDoc
+    path = sw.GetCurrentMacroPathFolder & "\source_assembly.txt"
+    If Dir(path) = "" Then Err.Raise 53, , "Assembly link not found: " & path
+    Dim sourceFile As Integer, drawingTemplate As String
+    sourceFile = FreeFile
+    Open path For Input As #sourceFile
+    Line Input #sourceFile, modelPath
+    Close #sourceFile
+    If Dir(modelPath) = "" Then Err.Raise 53, , "Assembly file not found: " & modelPath
+    If doc Is Nothing Then Err.Raise 5, , "Open the frame assembly in SolidWorks."
+    If doc.GetType = 3 Then
+        Set drw = doc
+    ElseIf doc.GetType = 2 Then
+        If StrComp(doc.GetPathName, modelPath, vbTextCompare) <> 0 Then Err.Raise 5, , "Another assembly is active. Run recognition again."
+        drawingTemplate = "D:\Solidworks settings Bair\Шаблоны документов\Чертеж.drwdot"
+        If Dir(drawingTemplate) = "" Then drawingTemplate = "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\data\templates\gost.drwdot"
+        If Dir(drawingTemplate) = "" Then Err.Raise 53, , "Drawing document template not found."
+        Set drw = sw.NewDocument(drawingTemplate, 9, 0.594, 0.42)
+        If drw Is Nothing Then Err.Raise 5, , "SolidWorks could not create a drawing document."
+        Set doc = drw
+    Else
+        Err.Raise 5, , "Open the frame assembly or its drawing."
+    End If
+    path = sw.GetCurrentMacroPathFolder & "\drawing_input.tsv"
+    WriteStatus sw.GetCurrentMacroPathFolder & "\drawing_status.txt", "RUNNING"
+    If Dir(path) = "" Then Err.Raise 53, , "Data file not found: " & path
+    Set st = CreateObject("ADODB.Stream")
+    st.Type = 2: st.Charset = "utf-8": st.Open: st.LoadFromFile path
+    Dim windowFont As Double, labelSize As Double
+    Dim removable As New Collection
+    Set ws = New Collection
+    Do Until st.EOS
+        line = st.ReadText(-2)
+        If Len(Trim$(line)) > 0 Then
+            a = Split(line, vbTab)
+            Select Case a(0)
+            Case "FRAME"
+                frame = a(1): service = a(2): connection = a(3)
+            Case "SIDES"
+                topFace = CStr(a(1)): bottomFace = CStr(a(2))
+            Case "PROFILE"
+                profile = CStr(a(1))
+            Case "FACE"
+                ix = FaceIndex(CStr(a(1)))
+                f(ix) = a(1): axis(ix) = Val(a(2)): planes(ix) = Val(a(3))
+                For j = 0 To 3: bounds(ix, j) = Val(a(j + 4)): Next j
+            Case "FONT"
+                windowFont = Val(a(1)) * MM
+            Case "REMOVABLE"
+                removable.Add a
+            Case "WINDOW"
+                ws.Add a
+            End Select
+        End If
+    Loop
+    st.Close
+    If Len(frame) = 0 Or Len(service) = 0 Or ws.count = 0 Then Err.Raise 5, , "Incomplete drawing data."
+    Set oldSheet = drw.GetCurrentSheet
+    paper = oldSheet.GetProperties
+    paperW = 0.594: paperH = 0.42
+    paperSize = 9: templateType = 12
+    template = sw.GetCurrentMacroPathFolder & "\A2-A-1 (Iliushenko).slddrt"
+    If Dir(template) = "" Then Err.Raise 53, , "A2 sheet format not found: " & template
+    ' One camera basis drives geometry, labels and first-angle sheet placement.
+    If Left$(topFace, 1) = Left$(service, 1) Then
+        If Left$(service, 1) = "Y" Then topFace = "Z-" Else topFace = "Y+"
+    End If
+    bottomFace = OppositeFace(topFace)
+    upNormal = FaceVector(topFace): frontNormal = FaceVector(service)
+    rightNormal = CrossVector(upNormal, frontNormal)
+    upperIx = FaceIndex(bottomFace): lowerIx = FaceIndex(topFace)
+    For i = 0 To 5
+        fn = FaceVector(f(i))
+        If Abs(DotVector(fn, upNormal)) > 0.5 Then
+            projectionH(i) = rightNormal
+            projectionV(i) = ScaleVector(frontNormal, -DotVector(fn, upNormal))
+        Else
+            projectionH(i) = CrossVector(upNormal, fn): projectionV(i) = upNormal
+        End If
+        If Len(f(i)) = 0 Then Err.Raise 5, , "Missing face " & CStr(i)
+        uvAxes = FaceAxes(axis(i))
+        spanA = bounds(i, 2) - bounds(i, 0): spanB = bounds(i, 3) - bounds(i, 1)
+        widths(i) = Abs(projectionH(i)(uvAxes(0))) * spanA + Abs(projectionH(i)(uvAxes(1))) * spanB
+        heights(i) = Abs(projectionV(i)(uvAxes(0))) * spanA + Abs(projectionV(i)(uvAxes(1))) * spanB
+    Next i
+    ' Fit all six views in the usable portion of the source sheet.
+    row = Array(FaceIndex(VectorFace(rightNormal)), FaceIndex(service), FaceIndex(VectorFace(ScaleVector(rightNormal, -1#))), FaceIndex(OppositeFace(service)))
+    gap = 0.035
+    rowWidth = 0
+    rowHeight = 0
+    For i = 0 To 3
+        rowWidth = rowWidth + widths(row(i)) * MM
+        If heights(row(i)) * MM > rowHeight Then rowHeight = heights(row(i)) * MM
+    Next i
+    rowWidth = rowWidth + 3 * gap
+    vertical = rowHeight + (heights(upperIx) + heights(lowerIx)) * MM + 0.11
+    viewScale = (paperW - 0.1 - 3 * gap) / (rowWidth - 3 * gap)
+    If (paperH - 0.13) / (vertical - 0.11) < viewScale Then viewScale = (paperH - 0.13) / (vertical - 0.11)
+    viewScale = viewScale * 0.9
+    If viewScale > 1 Then viewScale = 1
+    If viewScale <= 0 Then Err.Raise 5, , "Invalid sheet size."
+    Dim denominator As Long
+    denominator = CLng(1 / viewScale + 0.9999)
+    viewScale = 1# / denominator
+    sheetName = "ОКНА_" & frame & "_" & Format$(Now, "hhmmss")
+    ok = drw.NewSheet3(sheetName, paperSize, templateType, 1#, CDbl(denominator), True, template, paperW, paperH, "")
+    If Not ok Then Err.Raise 5, , "SolidWorks could not create the sheet."
+    Set sh = drw.GetCurrentSheet
+    Dim actualRowWidth As Double, baseX As Double, mainY As Double, topY As Double, bottomY As Double
+    actualRowWidth = 3 * gap
+    For i = 0 To 3: actualRowWidth = actualRowWidth + widths(row(i)) * MM * viewScale: Next i
+    baseX = (paperW - actualRowWidth) / 2
+    mainY = paperH * 0.51
+    x = baseX
+    For i = 0 To 3
+        ix = row(i)
+        centersX(ix) = x + widths(ix) * MM * viewScale / 2
+        centersY(ix) = mainY
+        x = x + widths(ix) * MM * viewScale + gap
+    Next i
+    ix = FaceIndex(service)
+    centersX(upperIx) = centersX(ix): centersX(lowerIx) = centersX(ix)
+    centersY(upperIx) = mainY + rowHeight * viewScale / 2# + heights(upperIx) * MM * viewScale / 2# + 0.045
+    centersY(lowerIx) = mainY - rowHeight * viewScale / 2# - heights(lowerIx) * MM * viewScale / 2# - 0.045
+    centerWorld(0) = (planes(FaceIndex("X-")) + planes(FaceIndex("X+"))) / 2
+    centerWorld(1) = (planes(FaceIndex("Y-")) + planes(FaceIndex("Y+"))) / 2
+    centerWorld(2) = (planes(FaceIndex("Z-")) + planes(FaceIndex("Z+"))) / 2
+    For i = 0 To 2
+        frameLo(i) = planes(i * 2): frameHi(i) = planes(i * 2 + 1)
+    Next i
+    ' Sketch visibility follows source. ' Hide model sketches in this drawing.
+    doc.SetUserPreferenceToggle 559, False ' We create our own view captions.
+    doc.SetUserPreferenceToggle 536, False
+    ok = drw.GenerateViewPaletteViews(modelPath)
+    If Not ok Then Err.Raise 5, , "Cannot generate view palette from assembly: " & modelPath
+    For i = 0 To 5
+        Set view = drw.DropDrawingViewFromPalette2(StandardView(f(i)), centersX(i), centersY(i), 0#)
+        If view Is Nothing Then Err.Raise 5, , "Cannot create view " & f(i)
+        view.UseSheetScale = 0
+        view.ScaleDecimal = viewScale
+        Set mu = sw.GetMathUtility
+        tx = view.ModelToViewTransform.ArrayData
+        rotation = AtanTwo(DotVector(projectionV(i), Array(tx(0), tx(3), tx(6))), DotVector(projectionV(i), Array(tx(1), tx(4), tx(7))))
+        view.Angle = view.Angle + rotation
+        mappedCenter = TransformPoint3(Array(centerWorld(0) * MM, centerWorld(1) * MM, centerWorld(2) * MM), view.ModelToViewTransform.ArrayData)
+        oldPosition = view.Position
+        oldPosition(0) = CDbl(oldPosition(0)) + centersX(i) - CDbl(mappedCenter(0))
+        oldPosition(1) = CDbl(oldPosition(1)) + centersY(i) - CDbl(mappedCenter(1))
+        view.Position = oldPosition
+        If Not view.SetDisplayMode3(False, 2, False, False) Then Err.Raise 5, , "Could not set precise hidden-line removal on " & f(i)
+        Set views(i) = view
+    Next i
+    doc.EditRebuild3
+    For i = 0 To 5
+        stage = "Hide " & f(i)
+        If depthRules Is Nothing Then LoadDepthRules
+        HideOffFaceComponents views(i), axis(i), planes(i), f(i)
+    Next i
+    doc.EditRebuild3
+    Set edgeCache = CreateObject("Scripting.Dictionary")
+    If Not drw.ActivateSheet(sheetName) Then Err.Raise 5, , "Cannot activate drawing sheet."
+    For i = 0 To 5
+        ' Overall dimensions and captions are placed after opening lanes are known.
+    Next i
+    doc.EditRebuild3
+    Dim seenH As Object, seenV As Object, keyH As String, keyV As String
+    Dim wx As Double, wy As Double, ww As Double, wh As Double
+    Dim hLanes As Collection, vLanes As Collection, rec As Variant, k As Long
+    Dim hLane As Long, vLane As Long, isFree As Boolean, x0 As Double, x1 As Double, y0 As Double, y1 As Double
+    Dim lineY As Double, lineX As Double, hSide As Long, vSide As Long
+    Set seenH = CreateObject("Scripting.Dictionary")
+    Set seenV = CreateObject("Scripting.Dictionary")
+    Set hLanes = New Collection
+    Set vLanes = New Collection
+    Set laneRecords = New Collection
+    For Each w In ws
+        ix = FaceIndex(CStr(w(1)))
+        fn = Array(Val(w(5)) - centerWorld(0), Val(w(6)) - centerWorld(1), Val(w(7)) - centerWorld(2))
+        faceX = DotVector(fn, projectionH(ix)): faceY = DotVector(fn, projectionV(ix))
+        wx = centersX(ix) + faceX * MM * viewScale
+        wy = centersY(ix) + faceY * MM * viewScale
+        fn = Array(Val(w(8)), Val(w(9)), Val(w(10)))
+        ww = Abs(projectionH(ix)(0)) * fn(0) + Abs(projectionH(ix)(1)) * fn(1) + Abs(projectionH(ix)(2)) * fn(2)
+        wh = Abs(projectionV(ix)(0)) * fn(0) + Abs(projectionV(ix)(1)) * fn(1) + Abs(projectionV(ix)(2)) * fn(2)
+        If Not drw.ActivateView(views(ix).name) Then Err.Raise 5, , "Cannot activate view " & views(ix).name
+        stage = "Label " & CStr(w(2))
+        Dim nx19 As Double, ny19 As Double, pw19 As Double, ph19 As Double
+        Dim ax19 As Long, len19 As Double, dx19 As Double, dy19 As Double
+        Dim pass22 As Integer, gap19 As Double, partial22 As Boolean
+        nx19 = wx: ny19 = wy: pw19 = ww: ph19 = wh
+        If UBound(w) >= 13 Then
+            ax19 = CLng(Val(w(11))): len19 = Val(w(13))
+            dx19 = projectionH(ix)(ax19) * Val(w(12))
+            dy19 = projectionV(ix)(ax19) * Val(w(12))
+            If Abs(dx19) > 0.5 Then
+                pw19 = len19: gap19 = ww - len19
+                Else
+                ph19 = len19: gap19 = wh - len19
+                End If
+            nx19 = wx + dx19 * gap19 * MM * viewScale / 2#
+            ny19 = wy + dy19 * gap19 * MM * viewScale / 2#
+        End If
+        labelSize = windowFont
+        If labelSize <= 0 Then labelSize = FitOpeningLabelSize(pw19, ph19, viewScale, CStr(w(2)))
+        AddNote doc, drw, views(ix), CStr(w(2)), nx19, ny19, labelSize
+        partial22 = (UBound(w) >= 13)
+        For pass22 = 0 To IIf(partial22, 1, 0)
+        If pass22 = 1 Then
+            wx = nx19: wy = ny19: ww = pw19: wh = ph19
+        End If
+        keyH = CStr(ix) & ":" & CStr(CLng((wx - ww * MM * viewScale / 2#) * 100000#)) & ":" & CStr(CLng((wx + ww * MM * viewScale / 2#) * 100000#))
+        keyV = CStr(ix) & ":" & CStr(CLng((wy - wh * MM * viewScale / 2#) * 100000#)) & ":" & CStr(CLng((wy + wh * MM * viewScale / 2#) * 100000#))
+        x0 = wx - ww * MM * viewScale / 2#: x1 = wx + ww * MM * viewScale / 2#
+        y0 = wy - wh * MM * viewScale / 2#: y1 = wy + wh * MM * viewScale / 2#
+        Dim drawH As Boolean, drawV As Boolean
+        drawH = Not seenH.Exists(keyH): drawV = Not seenV.Exists(keyV)
+        If pass22 = 1 Then
+            drawH = True: drawV = True
+        ElseIf partial22 Then
+            If Abs(dx19) > 0.5 Then drawV = False Else drawH = False
+        End If
+        If wy >= centersY(ix) Then hSide = 1 Else hSide = -1
+        If wx >= centersX(ix) Then vSide = 1 Else vSide = -1
+        If drawH Then
+            lanePick = ReserveDimensionLane(laneRecords, CLng(ix), True, x0, x1, wx, ww, hSide)
+            hSide = Sgn(lanePick): hLane = Abs(lanePick)
+            lineY = centersY(ix) + hSide * (heights(ix) * MM * viewScale / 2# + 0.005 + (hLane - 1) * 0.006)
+            If hSide > 0 Then
+                If hLane > maxTop(ix) Then maxTop(ix) = hLane
+            Else
+                If hLane > maxBottom(ix) Then maxBottom(ix) = hLane
+            End If
+        End If
+        If drawV Then
+            lanePick = ReserveDimensionLane(laneRecords, CLng(ix), False, y0, y1, wy, wh, vSide)
+            vSide = Sgn(lanePick): vLane = Abs(lanePick)
+            lineX = centersX(ix) + vSide * (widths(ix) * MM * viewScale / 2# + 0.005 + (vLane - 1) * 0.006)
+            If vSide > 0 Then
+                If vLane > maxRight(ix) Then maxRight(ix) = vLane
+            Else
+                If vLane > maxLeft(ix) Then maxLeft(ix) = vLane
+            End If
+        End If
+        stage = "Dimensions " & CStr(w(2))
+        If pass22 = 1 Then
+            stage = "Panel " & CStr(w(2))
+            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19
+        Else
+            AddOpeningDimensions doc, drw, views(ix), wx, wy, ww, wh, viewScale, False, drawH, drawV, lineY, lineX
+        End If
+        If drawH Then seenH(keyH) = True
+        If drawV Then seenV(keyV) = True
+        Next pass22
+    Next w
+    For i = 0 To 5
+        lineY = centersY(i) - heights(i) * MM * viewScale / 2# - 0.005 - maxBottom(i) * 0.006
+        lineX = centersX(i) + widths(i) * MM * viewScale / 2# + 0.005 + maxRight(i) * 0.006
+        AddOpeningDimensions doc, drw, views(i), centersX(i), centersY(i), widths(i), heights(i), viewScale, True, True, True, lineY, lineX
+        AddNote doc, drw, views(i), ViewCaption(f(i), service, connection, topFace, bottomFace), centersX(i), centersY(i) + heights(i) * MM * viewScale / 2# + 0.014 + maxTop(i) * 0.006, 0.0035
+    Next i
+    For Each w In removable
+        ix = FaceIndex(CStr(w(1)))
+        fn = Array(Val(w(3)) - centerWorld(0), Val(w(4)) - centerWorld(1), Val(w(5)) - centerWorld(2))
+        wx = centersX(ix) + DotVector(fn, projectionH(ix)) * MM * viewScale
+        wy = centersY(ix) + DotVector(fn, projectionV(ix)) * MM * viewScale
+        drw.ActivateView views(ix).Name
+        AddRemovableNote doc, drw, views(ix), wx, wy, CStr(w(6))
+    Next w
+    AddProfileSpecification doc, drw, views(0), profile
+    doc.EditRebuild3
+    WriteStatus sw.GetCurrentMacroPathFolder & "\drawing_status.txt", "OK|" & sheetName & "|" & CStr(ws.count) & "|" & CStr(denominator)
+    Exit Sub
+failed:
+    failureMessage = stage & ": " & Err.description
+    On Error Resume Next
+    WriteStatus sw.GetCurrentMacroPathFolder & "\drawing_status.txt", "ERROR|" & failureMessage
+End Sub
+
+
+Private Sub LoadDepthRules()
+    Dim fd As Integer, ln As String, fields As Variant
+    Set depthRules = CreateObject("Scripting.Dictionary")
+    depthRules.CompareMode = 1
+    fd = FreeFile
+    Open Application.SldWorks.GetCurrentMacroPathFolder & "\depth15.tsv" For Input As #fd
+    Do Until EOF(fd)
+        Line Input #fd, ln
+        fields = Split(ln, vbTab)
+        If UBound(fields) = 3 Then depthRules(fields(0) & vbTab & fields(1)) = fields
+    Loop
+    Close #fd
+End Sub
+
+Private Sub HideOffFaceComponents(ByVal view As Object, ByVal axis As Integer, ByVal planeMm As Double, ByVal side As String)
+    Dim root As Object, children As Variant, item As Variant, f As Integer
+    Set root = view.RootDrawingComponent
+    If root Is Nothing Then Err.Raise 5, , "Drawing view has no component tree."
+    If root.GetChildrenCount = 0 Then Err.Raise 5, , "Drawing view has no assembly components."
+    f = FreeFile
+    Open Application.SldWorks.GetCurrentMacroPathFolder & "\visibility.log" For Append As #f
+    Print #f, "FACE " & side & " plane=" & CStr(planeMm) & " children=" & CStr(root.GetChildrenCount)
+    children = root.GetChildren
+    For Each item In children
+        HideOffFaceChild item, axis, planeMm, side, f
+    Next item
+    Close #f
+End Sub
+
+Private Sub HideOffFaceChild(ByVal drawComp As Object, ByVal axis As Integer, ByVal planeMm As Double, ByVal side As String, ByVal f As Integer)
+    Dim comp As Object, box As Variant, children As Variant, item As Variant
+    Dim endpoint As Double, hide As Boolean
+    If drawComp.GetChildrenCount > 0 Then
+        children = drawComp.GetChildren
+        For Each item In children
+            HideOffFaceChild item, axis, planeMm, side, f
+        Next item
+        Exit Sub
+    End If
+    Set comp = drawComp.Component
+    If comp Is Nothing Then
+        Print #f, "NO COMPONENT"
+        Exit Sub
+    End If
+    Dim ruleKey As String, rule As Variant, dist As Double, limit As Double
+    ruleKey = side & vbTab & comp.Name2
+    If depthRules.Exists(ruleKey) Then
+        rule = depthRules(ruleKey)
+        limit = Val(rule(2))
+        dist = Val(rule(3))
+    Else
+        box = comp.GetBox(False, False)
+        If Not IsArray(box) Then
+            Print #f, "NO BOX " & comp.Name2
+            Exit Sub
+        End If
+        limit = 100#
+        dist = box(axis) * 1000# - planeMm
+        If planeMm - box(axis + 3) * 1000# > dist Then dist = planeMm - box(axis + 3) * 1000#
+        If dist < 0 Then dist = 0
+        Print #f, "BOX FALLBACK " & comp.Name2
+    End If
+    hide = dist > limit + 0.000001
+    If hide Then drawComp.Visible = False
+    Print #f, comp.Name2 & " depth=" & CStr(dist) & " limit=" & CStr(limit) & " hidden=" & CStr(hide) & " visible=" & CStr(drawComp.Visible)
+End Sub
+
+Private Function FaceIndex(ByVal s As String) As Integer
+    Select Case s
+    Case "X-": FaceIndex = 0
+    Case "X+": FaceIndex = 1
+    Case "Y-": FaceIndex = 2
+    Case "Y+": FaceIndex = 3
+    Case "Z-": FaceIndex = 4
+    Case "Z+": FaceIndex = 5
+    Case Else: Err.Raise 5, , "Unknown face " & s
+    End Select
+End Function
+
+Private Function FaceVector(ByVal face As String) As Variant
+    Dim v As Variant, ix As Long, sign As Double
+    v = Array(0#, 0#, 0#): ix = InStr("XYZ", Left$(face, 1)) - 1
+    sign = 1#: If Right$(face, 1) = "-" Then sign = -1#
+    v(ix) = sign: FaceVector = v
+End Function
+Private Function OppositeFace(ByVal face As String) As String
+    If Right$(face, 1) = "+" Then OppositeFace = Left$(face, 1) & "-" Else OppositeFace = Left$(face, 1) & "+"
+End Function
+Private Function CrossVector(ByVal a As Variant, ByVal b As Variant) As Variant
+    CrossVector = Array(a(1) * b(2) - a(2) * b(1), a(2) * b(0) - a(0) * b(2), a(0) * b(1) - a(1) * b(0))
+End Function
+Private Function DotVector(ByVal a As Variant, ByVal b As Variant) As Double
+    DotVector = a(0) * b(0) + a(1) * b(1) + a(2) * b(2)
+End Function
+Private Function ScaleVector(ByVal a As Variant, ByVal value As Double) As Variant
+    ScaleVector = Array(a(0) * value, a(1) * value, a(2) * value)
+End Function
+Private Function VectorFace(ByVal v As Variant) As String
+    Dim i As Long
+    For i = 0 To 2
+        If v(i) > 0.5 Then VectorFace = Mid$("XYZ", i + 1, 1) & "+": Exit Function
+        If v(i) < -0.5 Then VectorFace = Mid$("XYZ", i + 1, 1) & "-": Exit Function
+    Next i
+    Err.Raise 5, , "Invalid projection basis."
+End Function
+Private Function FaceAxes(ByVal normalAxis As Long) As Variant
+    Select Case normalAxis
+        Case 0: FaceAxes = Array(1, 2)
+        Case 1: FaceAxes = Array(0, 2)
+        Case 2: FaceAxes = Array(0, 1)
+    End Select
+End Function
+Private Function AtanTwo(ByVal x As Double, ByVal y As Double) As Double
+    If Abs(y) < 0.0000001 Then
+        If x >= 0# Then AtanTwo = 1.5707963267949 Else AtanTwo = -1.5707963267949
+    Else
+        AtanTwo = Atn(x / y)
+        If y < 0# Then AtanTwo = AtanTwo + 3.14159265358979
+    End If
+End Function
+
+Private Function StandardView(s As String) As String
+    Select Case s
+    Case "X-": StandardView = "*Слева"
+    Case "X+": StandardView = "*Справа"
+    Case "Y-": StandardView = "*Снизу"
+    Case "Y+": StandardView = "*Сверху"
+    Case "Z-": StandardView = "*Сзади"
+    Case "Z+": StandardView = "*Спереди"
+    End Select
+End Function
+
+Private Function ViewRow(service As String) As Variant
+    Dim c As Variant, i As Integer, r(0 To 3) As Integer
+    c = Array("Z+", "X+", "Z-", "X-")
+    If Left$(service, 1) = "Y" Then
+        r(0) = FaceIndex("X-"): r(1) = FaceIndex("Z+")
+        r(2) = FaceIndex("X+"): r(3) = FaceIndex("Z-")
+    Else
+        For i = 0 To 3
+            If c(i) = service Then Exit For
+        Next i
+        r(0) = FaceIndex(c((i + 3) Mod 4))
+        r(1) = FaceIndex(c(i))
+        r(2) = FaceIndex(c((i + 1) Mod 4))
+        r(3) = FaceIndex(c((i + 2) Mod 4))
+    End If
+    ViewRow = r
+End Function
+
+Private Sub AddNote(doc As Object, drw As Object, view As Object, value As String, x As Double, y As Double, Optional textHeight As Double = 0.0035)
+    Dim note As Object, ann As Object
+    drw.ActivateSheet drw.GetCurrentSheet.GetName
+    doc.ClearSelection2 True
+    Set note = drw.CreateText2(value, x, y, 0#, textHeight, 0)
+    If note Is Nothing Then Err.Raise 5, , "Cannot insert note."
+    note.SetHeight textHeight
+    note.SetTextJustification 2
+    Set ann = note.GetAnnotation
+    Dim fmt As Object
+    Set fmt = ann.GetTextFormat(0)
+    If Not fmt Is Nothing Then
+        fmt.CharHeight = textHeight
+        ann.SetTextFormat 0, False, fmt
+    End If
+    ann.SetPosition2 x, y, 0#
+    AttachToView doc, drw, view, ann
+End Sub
+
+Private Function PanelSupport22(ByVal vw As Object, ByVal vertical As Boolean, ByVal target As Double, ByVal low As Double, ByVal high As Double) As Object
+    Dim list As Collection, rec As Variant, score As Double, best As Double, overlap As Double, errMm As Double
+    If edgeCache Is Nothing Then Set edgeCache = CreateObject("Scripting.Dictionary")
+    If Not edgeCache.Exists(vw.Name) Then
+        Set list = VisibleStraightEdges(vw)
+        edgeCache.Add vw.Name, list
+    Else
+        Set list = edgeCache(vw.Name)
+    End If
+    best = 1E+30
+    For Each rec In list
+        If rec(1) = vertical Then
+            errMm = Abs(rec(2) - target) / (MM * vw.ScaleDecimal)
+            overlap = MinDouble(high, rec(4)) - MaxDouble(low, rec(3))
+            If errMm < 0.05 And overlap > 0.000001 Then
+                score = errMm - 0.01 * overlap / (high - low)
+                If score < best Then
+                    best = score
+                    Set PanelSupport22 = rec(0)
+                End If
+            End If
+        End If
+    Next rec
+    If best = 1E+30 Then Err.Raise 5, , "Cannot find support edge on " & vw.Name
+End Function
+
+Private Sub Join22(doc As Object, ByVal s1 As Object, ByVal s2 As Object)
+    Dim a As Object, b As Object, i1 As Variant, i2 As Variant
+    Set a = s1.GetEndPoint2: Set b = s2.GetStartPoint2
+    i1 = a.GetID: i2 = b.GetID
+    If i1(0) = i2(0) And i1(1) = i2(1) Then Exit Sub
+    doc.ClearSelection2 True
+    If Not a.Select4(False, Nothing) Then Err.Raise 5, , "Missing corner"
+    If Not b.Select4(True, Nothing) Then Err.Raise 5, , "Missing corner"
+    doc.SketchAddConstraints "sgCOINCIDENT"
+    doc.ClearSelection2 True
+    i1 = s1.GetEndPoint2.GetID: i2 = s2.GetStartPoint2.GetID
+    If i1(0) <> i2(0) Or i1(1) <> i2(1) Then Err.Raise 5, , "Open panel corner"
+End Sub
+
+Private Sub Tie22(doc As Object, ByVal vw As Object, ByVal seg As Object, ByVal target As Object, ByVal modelEdge As Boolean)
+    Dim rels As Variant, rel As Variant, kind As Long
+    doc.ClearSelection2 True
+    If Not seg.Select4(False, Nothing) Then Err.Raise 5, , "Cannot select side"
+    If modelEdge Then
+        If Not vw.SelectEntity(target, True) Then Err.Raise 5, , "Cannot select profile edge"
+        doc.SketchAddConstraints "sgCOLINEAR"
+        kind = 27
+    Else
+        If Not target.Select4(True, Nothing) Then Err.Raise 5, , "Cannot select opposite side"
+        doc.SketchAddConstraints "sgPARALLEL"
+        kind = 7
+    End If
+    doc.ClearSelection2 True
+    rels = seg.GetRelations
+    If IsArray(rels) Then
+        For Each rel In rels
+            If rel.GetRelationType = kind Then Exit Sub
+        Next rel
+    End If
+    Err.Raise 5, , "Panel relation not created: " & CStr(kind)
+End Sub
+
+Private Sub PanelDim22(doc As Object, seg As Object, ByVal hor As Boolean, ByVal x As Double, ByVal y As Double, ByVal realMm As Double, ByVal reference22 As Boolean)
+    Dim dd As Object, md As Object, ann As Object, precision22 As Long
+    doc.ClearSelection2 True
+    If Not seg.Select4(False, Nothing) Then Err.Raise 5, , "Cannot select panel sketch edge"
+    Dim localDX As Double, localDY As Double
+    localDX = Abs(seg.GetEndPoint2.X - seg.GetStartPoint2.X)
+    localDY = Abs(seg.GetEndPoint2.Y - seg.GetStartPoint2.Y)
+    hor = (localDX > localDY)
+    DimensionTrace "PANEL axis=" & CStr(hor) & " mm=" & CStr(realMm) & " dx=" & CStr(localDX) & " dy=" & CStr(localDY)
+    If hor Then
+        Set dd = doc.AddHorizontalDimension2(x, y, 0#)
+    Else
+        Set dd = doc.AddVerticalDimension2(x, y, 0#)
+    End If
+    If dd Is Nothing Then Err.Raise 5, , "Cannot dimension panel sketch"
+    Set md = dd.GetDimension2(0)
+    If reference22 Then md.DrivenState = 1
+    Set ann = dd.GetAnnotation
+    If ann.IsDangling Or Abs(md.GetSystemValue2("") / MM - realMm) > 0.005 Then Err.Raise 5, , "Invalid panel sketch dimension"
+    dd.ArrowSide = 0
+    dd.SetArrowHeadStyle2 False, 2, 2
+    precision22 = 0
+    If Abs(realMm - Round(realMm, 0)) > 0.00001 Then precision22 = 1
+    If Abs(realMm - Round(realMm, 1)) > 0.0001 And Abs(realMm - Round(realMm, 2)) < 0.00001 Then precision22 = 2
+    dd.SetPrecision2 precision22, -1, -1, -1
+    doc.ClearSelection2 True
+End Sub
+
+Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double)
+    Dim app As Object, sm As Object, sketch22 As Object, tr As Variant, k As Double
+    Dim u(0 To 4) As Double, v22(0 To 4) As Double, ln(0 To 3) As Object
+    Dim j As Long, x As Double, y As Double, h As Long, v As Long, reason As String
+    Dim oldAuto As Boolean, oldDb As Boolean, changed As Boolean
+    On Error GoTo fail22
+    Set app = Application.SldWorks
+    doc.ClearSelection2 True
+    If Not drw.ActivateView(vw.Name) Then Err.Raise 5, , "Cannot activate panel view"
+    Set sm = doc.SketchManager
+    Set sketch22 = vw.GetSketch
+    tr = sketch22.ModelToSketchTransform.ArrayData
+    k = vw.ScaleDecimal * MM
+    Dim support(0 To 3) As Object, free22 As Long, left22 As Double, right22 As Double, top22 As Double, bottom22 As Double
+    left22 = cx - width22 * k / 2#: right22 = cx + width22 * k / 2#
+    bottom22 = cy - height22 * k / 2#: top22 = cy + height22 * k / 2#
+    free22 = 0
+    If dirY < -0.5 Then free22 = 2
+    If dirX > 0.5 Then free22 = 3
+    If dirX < -0.5 Then free22 = 1
+    If free22 <> 0 Then Set support(0) = PanelSupport22(vw, False, bottom22, left22, right22)
+    If free22 <> 1 Then Set support(1) = PanelSupport22(vw, True, right22, bottom22, top22)
+    If free22 <> 2 Then Set support(2) = PanelSupport22(vw, False, top22, left22, right22)
+    If free22 <> 3 Then Set support(3) = PanelSupport22(vw, True, left22, bottom22, top22)
+    oldAuto = app.GetUserPreferenceToggle(10)
+    oldDb = sm.AddToDB
+    changed = True
+    app.SetUserPreferenceToggle 10, False
+    sm.AddToDB = True
+    For j = 0 To 3
+        x = cx - width22 * k / 2#
+        y = cy - height22 * k / 2#
+        If j = 1 Or j = 2 Then x = x + width22 * k
+        If j > 1 Then y = y + height22 * k
+        u(j) = (x * tr(0) + y * tr(3)) * tr(12) + tr(9)
+        v22(j) = (x * tr(1) + y * tr(4)) * tr(12) + tr(10)
+    Next j
+    u(4) = u(0): v22(4) = v22(0)
+    For j = 0 To 3
+        Set ln(j) = sm.CreateLine(u(j), v22(j), 0#, u(j+1), v22(j+1), 0#)
+        If ln(j) Is Nothing Then Err.Raise 5, , "Cannot create panel outline"
+        If Abs(ln(j).GetLength / MM - IIf(j Mod 2 = 0, width22, height22)) > 0.005 Then Err.Raise 5, , "Panel scale mismatch"
+    Next j
+    sm.AddToDB = oldDb
+    h = 0: v = 1
+    If dirY < -0.5 Or (Abs(dirY) < 0.5 And dimY > cy) Then h = 2
+    If dirX > 0.5 Or (Abs(dirX) < 0.5 And dimX < cx) Then v = 3
+    For j = 0 To 3
+        Join22 doc, ln(j), ln((j+1) Mod 4)
+    Next j
+    PanelDim22 doc, ln(h), True, cx, dimY, width22, (Abs(dirY) > 0.5)
+    PanelDim22 doc, ln(v), False, dimX, cy, height22, (Abs(dirX) > 0.5)
+    For j = 0 To 3
+        If j <> free22 Then Tie22 doc, vw, ln(j), support(j), True
+    Next j
+    Tie22 doc, vw, ln(free22), ln((free22+2) Mod 4), False
+    GoTo done22
+fail22:
+    reason = Err.Description
+done22:
+    On Error Resume Next
+    If changed Then
+        sm.AddToDB = oldDb
+        app.SetUserPreferenceToggle 10, oldAuto
+    End If
+    doc.ClearSelection2 True
+    On Error GoTo 0
+    If Len(reason) > 0 Then Err.Raise 5, , "Panel: " & reason
+End Sub
+
+Private Sub AddOpeningDimensions(doc As Object, drw As Object, view As Object, cx As Double, cy As Double, widthMm As Double, heightMm As Double, viewScale As Double, overall As Boolean, drawWidth As Boolean, drawHeight As Boolean, Optional chainY As Double = 0#, Optional chainX As Double = 0#)
+    Dim halfW As Double, halfH As Double, offset As Double, dimY As Double, dimX As Double
+    Dim d As Object
+    halfW = widthMm * MM * viewScale / 2#
+    halfH = heightMm * MM * viewScale / 2#
+    If halfW <= 0# Or halfH <= 0# Then Err.Raise 5, , "Invalid opening size."
+    If overall Then offset = 0.01 Else offset = 0.004
+    If drawWidth Then
+        dimY = cy - halfH - offset
+        If chainY <> 0# Then dimY = chainY
+        Set d = CreateEdgeDimension(doc, drw, view, cx - halfW, cx + halfW, cy, halfH, cx, dimY, widthMm, True)
+        d.ArrowSide = 0
+        If Not d.SetArrowHeadStyle2(False, 2, 2) Then Err.Raise 5, , "Cannot set tick marks."
+        If Abs(widthMm - Round(widthMm, 0)) < 0.01 Then
+            d.SetPrecision2 0, -1, -1, -1
+        Else
+            d.SetPrecision2 1, -1, -1, -1
+        End If
+    End If
+    If drawHeight Then
+        dimX = cx + halfW + offset
+        If chainX <> 0# Then dimX = chainX
+        Set d = CreateEdgeDimension(doc, drw, view, cy - halfH, cy + halfH, cx, halfW, dimX, cy, heightMm, False)
+        d.ArrowSide = 0
+        If Not d.SetArrowHeadStyle2(False, 2, 2) Then Err.Raise 5, , "Cannot set tick marks."
+        If Abs(heightMm - Round(heightMm, 0)) < 0.01 Then
+            d.SetPrecision2 0, -1, -1, -1
+        Else
+            d.SetPrecision2 1, -1, -1, -1
+        End If
+    End If
+End Sub
+
+Private Function CreateEdgeDimension(doc As Object, drw As Object, view As Object, edge0 As Double, edge1 As Double, middle As Double, halfSpan As Double, labelX As Double, labelY As Double, expectedMm As Double, horizontal As Boolean) As Object
+    Dim records As Collection, record0 As Variant, record1 As Variant, best0 As Variant, best1 As Variant
+    Dim score As Double, best As Double, predicted As Double, overlap As Double, attempt As Long
+    Dim d As Object, modelDim As Object, ann As Object, sd As Object
+    Dim rejected As Object, key As String
+    If edgeCache Is Nothing Then Set edgeCache = CreateObject("Scripting.Dictionary")
+    If Not edgeCache.Exists(view.Name) Then
+        Set records = VisibleStraightEdges(view)
+        edgeCache.Add view.Name, records
+    Else
+        Set records = edgeCache(view.Name)
+    End If
+    Set rejected = CreateObject("Scripting.Dictionary")
+    drw.ActivateView view.Name
+    DimensionTrace "BEGIN " & view.Name & " expected=" & CStr(expectedMm) & " horizontal=" & CStr(horizontal)
+    For attempt = 1 To 4
+        best = 1E+30
+        For Each record0 In records
+            If record0(1) = horizontal And Abs(record0(2) - edge0) < 0.001 Then
+                For Each record1 In records
+                    If record1(1) = horizontal And Abs(record1(2) - edge1) < 0.001 Then
+                        predicted = Abs(record1(2) - record0(2)) / (MM * view.ScaleDecimal)
+                        overlap = MinDouble(MinDouble(record0(4), record1(4)), middle + halfSpan) - MaxDouble(MaxDouble(record0(3), record1(3)), middle - halfSpan)
+                        key = CStr(record0(5)) & ":" & CStr(record1(5))
+                        If Abs(predicted - expectedMm) < 0.06 And overlap > 0.0002 And Not rejected.Exists(key) Then
+                            score = Abs(record0(2) - edge0) + Abs(record1(2) - edge1) - MinDouble(overlap, 0.01) * 0.01
+                            If score < best Then best = score: best0 = record0: best1 = record1
+                        End If
+                    End If
+                Next record1
+            End If
+        Next record0
+        If best = 1E+30 Then Exit For
+        key = CStr(best0(5)) & ":" & CStr(best1(5)): rejected(key) = True
+        doc.ClearSelection2 True
+        Set sd = doc.SelectionManager.CreateSelectData: Set sd.view = view
+        Dim picked As Boolean
+        DimensionTrace "PICK " & best0(6) & " / " & best1(6)
+        picked = view.SelectEntity(best0(0), False)
+        If picked Then picked = view.SelectEntity(best1(0), True)
+        DimensionTrace "Selected " & CStr(picked) & " count=" & CStr(doc.SelectionManager.GetSelectedObjectCount2(-1))
+        If picked Then
+            If doc.SelectionManager.GetSelectedObjectCount2(-1) = 2 Then
+                If horizontal Then
+                    Set d = doc.AddHorizontalDimension2(labelX, labelY, 0#)
+                Else
+                    Set d = doc.AddVerticalDimension2(labelX, labelY, 0#)
+                End If
+                If Not d Is Nothing Then
+                    Set modelDim = d.GetDimension2(0)
+                    DimensionTrace "Measured " & CStr(modelDim.GetSystemValue2(""))
+                    If Abs(CDbl(modelDim.GetSystemValue2("")) / MM - expectedMm) < 0.06 Then
+                        DimensionTrace "ATTACHED attempt=" & CStr(attempt) & " mm=" & CStr(expectedMm)
+                        Set CreateEdgeDimension = d: doc.ClearSelection2 True: Exit Function
+                    End If
+                    Set ann = d.GetAnnotation
+                    doc.ClearSelection2 True
+                    If Not ann.Select3(False, sd) Then Err.Raise 5, , "Cannot discard an invalid edge dimension."
+                    doc.EditDelete
+                End If
+            End If
+        End If
+    Next attempt
+    doc.ClearSelection2 True
+    Err.Raise 5, , "No matching visible model edges: " & view.Name & " expected " & CStr(expectedMm) & " mm. Search stopped after at most 4 attempts."
+End Function
+
+Private Function VisibleStraightEdges(view As Object) As Collection
+    Dim result As New Collection, comps As Variant, comp As Variant, edges As Variant, edge As Variant
+    Dim a As Object, b As Object, curve As Object, mu As Object, p As Variant, q As Variant, record As Variant
+    Dim horizontalDimension As Boolean, constant As Double, low As Double, high As Double, index As Long
+    Dim original As Object, model As Object, compName As String, ct As Variant, vt As Variant
+    Set mu = Application.SldWorks.GetMathUtility
+    DimensionTrace "CACHE " & view.Name
+    Dim byPath As Object, allParts As Variant, part As Variant
+    Set model = view.ReferencedDocument
+    Set byPath = CreateObject("Scripting.Dictionary")
+    byPath.CompareMode = 1
+    allParts = model.GetComponents(False)
+    For Each part In allParts
+        byPath.Add part.Name2, part
+    Next part
+    comps = view.GetVisibleComponents
+    If IsArray(comps) Then
+        For Each comp In comps
+            compName = comp.Name2
+            If Not byPath.Exists(compName) Then compName = Mid$(compName, InStr(compName, "/") + 1)
+            If Not byPath.Exists(compName) Then Err.Raise 5, , "Missing instance " & compName
+            Set original = byPath(compName)
+            ct = original.Transform2.ArrayData: vt = view.ModelToViewTransform.ArrayData
+            edges = view.GetVisibleEntities2(comp, 1)
+            If IsArray(edges) Then
+                For Each edge In edges
+                    Set curve = edge.GetCurve
+                    If Not curve Is Nothing Then
+                    If curve.IsLine Then
+                        Set a = edge.GetStartVertex: Set b = edge.GetEndVertex
+                        If Not a Is Nothing And Not b Is Nothing Then
+                            p = TransformPoint3(TransformPoint3(a.GetPoint, ct), vt)
+                            q = TransformPoint3(TransformPoint3(b.GetPoint, ct), vt)
+                            If Abs(p(0) - q(0)) < 0.000001 And Abs(p(1) - q(1)) > 0.0002 Then
+                                index = index + 1
+                                result.Add Array(edge, True, (p(0) + q(0)) / 2#, MinDouble(p(1), q(1)), MaxDouble(p(1), q(1)), index, original.Name2)
+                            ElseIf Abs(p(1) - q(1)) < 0.000001 And Abs(p(0) - q(0)) > 0.0002 Then
+                                index = index + 1
+                                result.Add Array(edge, False, (p(1) + q(1)) / 2#, MinDouble(p(0), q(0)), MaxDouble(p(0), q(0)), index, original.Name2)
+                            End If
+                        End If
+                    End If
+                    End If
+                Next edge
+            End If
+        Next comp
+    End If
+    DimensionTrace "EDGES " & CStr(result.Count)
+    Set VisibleStraightEdges = result
+End Function
+
+Private Function TransformPoint3(ByVal point As Variant, ByVal transform As Variant) As Variant
+    Dim v(0 To 2) As Double, i As Long
+    For i = 0 To 2
+        v(i) = (CDbl(point(0)) * transform(i) + CDbl(point(1)) * transform(i + 3) + CDbl(point(2)) * transform(i + 6)) * transform(12) + transform(i + 9)
+    Next i
+    TransformPoint3 = v
+End Function
+
+Private Function MinDouble(ByVal a As Double, ByVal b As Double) As Double
+    If a < b Then MinDouble = a Else MinDouble = b
+End Function
+Private Function MaxDouble(ByVal a As Double, ByVal b As Double) As Double
+    If a > b Then MaxDouble = a Else MaxDouble = b
+End Function
+
+Private Sub DimensionTrace(message As String)
+    Dim traceFile As Integer, tracePath As String
+    tracePath = Application.SldWorks.GetCurrentMacroPathFolder & "\dimension_trace.log"
+    traceFile = FreeFile
+    Open tracePath For Append As #traceFile
+    Print #traceFile, Format$(Now, "yyyy-mm-dd hh:nn:ss") & " " & message
+    Close #traceFile
+End Sub
+
+Private Sub AttachToView(doc As Object, drw As Object, view As Object, ann As Object)
+    Dim selected As Boolean, sd As Object
+    If ann.OwnerType = 0 Then
+        If StrComp(ann.Owner.name, view.name, vbTextCompare) = 0 Then Exit Sub
+    End If
+    doc.ClearSelection2 True
+    Set sd = doc.SelectionManager.CreateSelectData
+    selected = ann.Select3(False, sd)
+    If Not selected Then selected = doc.Extension.SelectByID2(ann.GetName, "NOTE", 0#, 0#, 0#, False, 0, Nothing, 0)
+    If Not selected Then selected = doc.Extension.SelectByID2(ann.GetName, "DIMENSION", 0#, 0#, 0#, False, 0, Nothing, 0)
+    If Not selected Then selected = doc.Extension.SelectByID2("", "NOTE", ann.GetPosition(0), ann.GetPosition(1), 0#, False, 0, Nothing, 0)
+    If Not selected Then Err.Raise 5, , "Cannot select annotation for view attachment: " & ann.GetName & " owner=" & CStr(ann.OwnerType)
+    drw.ActivateView view.name
+    selected = doc.Extension.SelectByID2(view.name, "DRAWINGVIEW", 0#, 0#, 0#, True, 0, Nothing, 0)
+    If Not selected Then Err.Raise 5, , "Cannot select drawing view for annotation attachment: " & view.name
+    If Not drw.AttachAnnotation(2) Then Err.Raise 5, , "Cannot attach annotation to drawing view: " & view.name
+    If Not AnnotationInView(view, ann.GetName) Then Err.Raise 5, , "Annotation absent from drawing view after attachment: " & view.name
+    doc.ClearSelection2 True
+End Sub
+
+Private Function AnnotationInView(view As Object, name As String) As Boolean
+    Dim a As Object
+    Set a = view.GetFirstAnnotation3
+    Do While Not a Is Nothing
+        If StrComp(a.GetName, name, vbTextCompare) = 0 Then AnnotationInView = True: Exit Function
+        Set a = a.GetNext3
+    Loop
+End Function
+
+Private Function PaletteIndex(ByVal side As String) As Integer
+    Select Case side
+    Case "X-": PaletteIndex = 1
+    Case "Z+": PaletteIndex = 2
+    Case "Y+": PaletteIndex = 3
+    Case "X+": PaletteIndex = 4
+    Case "Z-": PaletteIndex = 5
+    Case "Y-": PaletteIndex = 6
+    End Select
+End Function
+
+Private Sub WriteStatus(ByVal filePath As String, ByVal status As String)
+    Dim f As Integer
+    f = FreeFile
+    Open filePath For Output As #f
+    Print #f, status
+    Close #f
+End Sub
+
+
+Private Function ProfileProperty(model As Object, config As String, name As String) As String
+    Dim pm As Object, raw As String, resolved As String
+    Set pm = model.Extension.CustomPropertyManager(config)
+    pm.Get2 name, raw, resolved
+    If Len(resolved) = 0 Then
+        Set pm = model.Extension.CustomPropertyManager("")
+        pm.Get2 name, raw, resolved
+    End If
+    ProfileProperty = resolved
+End Function
+
+Private Function CleanBom(value As String) As String
+    Dim re As Object
+    Set re = CreateObject("VBScript.RegExp")
+    re.Global = True: re.Pattern = "<[^>]*>"
+    CleanBom = Trim$(re.Replace(value, ""))
+End Function
+
+Private Function ProfileGroupByPosition(ByVal comp As Object) As Long
+    Dim box As Variant, span As Double, longest As Double, longitudinal As Long, i As Long, touches As Long
+    box = comp.GetBox(False, False)
+    If Not IsArray(box) Then Exit Function
+    For i = 0 To 2
+        span = box(i + 3) - box(i)
+        If span > longest Then longest = span: longitudinal = i
+    Next i
+    For i = 0 To 2
+        If i <> longitudinal Then
+            If Abs(box(i) * 1000# - frameLo(i)) <= 5.1 Or Abs(box(i + 3) * 1000# - frameHi(i)) <= 5.1 Then touches = touches + 1
+        End If
+    Next i
+    If touches = 2 Then ProfileGroupByPosition = 1 Else ProfileGroupByPosition = 2
+End Function
+
+Private Function StockLength(ByVal component As Object) As Double
+    Dim bodies As Variant, info As Variant, body As Variant, vertex As Variant, vertices As Variant
+    Dim i As Long, lo(2) As Double, hi(2) As Double, pt As Variant
+    For i = 0 To 2: lo(i) = 1E+20: hi(i) = -1E+20: Next i
+    bodies = component.GetBodies3(0, info)
+    For Each body In bodies
+        vertices = body.GetVertices
+        For Each vertex In vertices
+            pt = vertex.GetPoint
+            For i = 0 To 2
+                If pt(i) < lo(i) Then lo(i) = pt(i)
+                If pt(i) > hi(i) Then hi(i) = pt(i)
+            Next i
+        Next vertex
+    Next body
+    For i = 0 To 2
+        If hi(i)-lo(i)>StockLength Then StockLength=hi(i)-lo(i)
+    Next i
+    StockLength=Round(StockLength*1000#,3)
+End Function
+
+Private Sub AddProfileSpecification(doc As Object, drw As Object, view As Object, profile As String)
+    Dim sw As Object, bom As Object, table As Object, comps As Variant, model As Object
+    Dim groups(0 To 2) As Collection, totals(0 To 2) As Double, names(0 To 2) As String
+    Dim r As Long, c As Long, g As Long, row As Long, count As Long, position As Long
+    Dim designation As String, description As String, length As Double, qty As Double
+    Dim entry As Variant, headers As Variant, widths As Variant, ann As Object, sd As Object, logFile As Integer
+    Set sw = Application.SldWorks
+    If profile = "" Then profile = "P140-25"
+    names(1) = "Профиль " & profile
+    Select Case profile
+        Case "PDP170-50": names(2) = "Профиль PDP270-50"
+        Case "P140-25": names(2) = "Профиль P340-25"
+        Case "P150-45": names(2) = "Профиль P350-45"
+        Case "PDP 155-45/60": names(2) = "Профиль PDP340-45"
+        Case "P170-50": names(2) = "Перемычки — тип не задан"
+        Case Else: Err.Raise 5, , "Unknown frame profile"
+    End Select
+    For g = 0 To 2: Set groups(g) = New Collection: Next g
+    Set bom = view.InsertBomTable4(False, 0.584, 0.41, 2, 1, "", sw.GetCurrentMacroPathFolder & "\profile_bom.sldbomtbt", False, 0, False)
+    If bom Is Nothing Then Err.Raise 5, , "Cannot insert source BOM"
+    Dim partFile As String, actual As Double, cfg As String
+    cfg = view.ReferencedConfiguration
+    For r = 1 To bom.RowCount - 1
+        comps = bom.GetComponents2(r, cfg)
+        If IsArray(comps) Then
+            partFile = comps(0).GetPathName
+            partFile = Mid$(partFile, InStrRev(partFile, "\")+1)
+            If InStrRev(partFile,".")>0 Then partFile=Left$(partFile,InStrRev(partFile,".")-1)
+            designation = CleanBom(bom.DisplayedText(r,1))
+            description = UCase$(Replace(Replace(partFile,"Р","P")," ",""))
+            g = 0
+            If InStr(description,"PDP170-50") Then g=1
+            If InStr(description,"PDP270-50") Then g=2
+            qty=Val(Replace(CleanBom(bom.DisplayedText(r,3)),",","."))
+            length=0
+            If g>0 Then
+                length=StockLength(comps(0))
+                If length<=0 Or qty<=0 Then Err.Raise 5, , "Invalid stock " & partFile
+                If designation="" Then designation=partFile
+            End If
+            If designation<>"" Then
+                groups(g).Add Array(designation,length,qty,length*qty,comps(0).Name2)
+                totals(g)=totals(g)+length*qty
+            End If
+        End If
+    Next r
+    ' Keep the native BOM feature and its component-linked rows.
+    Set table = bom
+    Dim sourceRow As Long, searchRow As Long
+    If Not table.InsertRow(2, 1) Then Err.Raise 5, , "Cannot insert BOM total row"
+    If Not table.InsertRow(2, 1) Then Err.Raise 5, , "Cannot insert BOM total row"
+    headers = Array("Поз.", "Обозначение", "Длина, мм", "Кол.", "Длина заготовки, мм", "Рег. № ЖВК")
+    widths = Array(0.012, 0.07, 0.024, 0.012, 0.032, 0.03)
+    For c = 0 To 5
+        table.Text(0, c) = headers(c)
+        table.SetColumnWidth c, CDbl(widths(c)), 0
+    Next c
+    For g = 1 To 2
+        table.MergeCells g, 0, g, 3
+        table.Text(g, 0) = "Общая длина " & names(g) & ", м"
+        table.Text(g, 4) = BomNumber(totals(g) / 1000#)
+    Next g
+    row = 3: position = 1
+    logFile = FreeFile
+    Open sw.GetCurrentMacroPathFolder & "\profile_specification.tsv" For Output As #logFile
+    Print #logFile, "PROFILE" & vbTab & profile
+    For g = 0 To 2
+        If g = 1 Or (g = 2 And groups(g).Count > 0) Then
+            If Not table.InsertRow(2, row) Then Err.Raise 5, , "Cannot insert BOM profile header"
+            table.MergeCells row, 0, row, 5
+            table.Text(row, 0) = names(g)
+            row = row + 1
+            Print #logFile, names(g) & vbTab & CStr(totals(g) / 1000#)
+        End If
+        For Each entry In groups(g)
+            sourceRow = -1
+            For searchRow = row To table.RowCount - 1
+                comps = table.GetComponents2(searchRow, cfg)
+                If IsArray(comps) Then
+                If comps(0).Name2 = CStr(entry(4)) Then
+                    sourceRow = searchRow
+                    Exit For
+                End If
+                End If
+            Next searchRow
+            If sourceRow < 0 Then Err.Raise 5, , "Linked BOM row not found: " & CStr(entry(0))
+            Do While sourceRow > row
+                If Not table.MoveRow(sourceRow, 2, sourceRow - 1) Then Err.Raise 5, , "Cannot move linked BOM row"
+                sourceRow = sourceRow - 1
+            Loop
+            If g>0 Then
+                If Len(CleanBom(table.DisplayedText(row,1)))=0 Then table.Text(row,1)=CStr(entry(0))
+                If Abs(Val(Replace(table.DisplayedText(row,2),",","."))-CDbl(entry(1)))>0.01 Then table.Text(row,2)=CStr(entry(1))
+            End If
+            Print #logFile, CStr(g) & vbTab & entry(0) & vbTab & CStr(entry(1)) & vbTab & CStr(entry(2)) & vbTab & CStr(entry(3))
+            row = row + 1: position = position + 1
+        Next entry
+    Next g
+    Close #logFile
+    For r = 0 To table.RowCount - 1
+        table.SetRowHeight r, 0.006, 0
+    Next r
+    doc.ClearSelection2 True
+End Sub
+
+Private Function ReserveDimensionLane(records As Collection, face As Long, horizontal As Boolean, first As Double, last As Double, middle As Double, valueMm As Double, preferredSide As Long) As Long
+    Dim level As Long, side As Long, attempt As Long, free As Boolean, entry As Variant
+    Dim pad As Double, halfText As Double
+    halfText = (Len(BomNumber(valueMm)) * 0.0016 + 0.003) / 2#
+    If middle - halfText < first Then first = middle - halfText
+    If middle + halfText > last Then last = middle + halfText
+    pad = 0.0008
+    For level = 1 To 64
+        For attempt = 0 To 1
+            side = preferredSide
+            If attempt = 1 Then side = -side
+            free = True
+            For Each entry In records
+                If entry(0) = face And entry(1) = horizontal And entry(2) = side And entry(3) = level Then
+                    If first < entry(5) + pad And last > entry(4) - pad Then free = False: Exit For
+                End If
+            Next entry
+            If free Then
+                records.Add Array(face, horizontal, side, level, first, last)
+                ReserveDimensionLane = side * level
+                Exit Function
+            End If
+        Next attempt
+    Next level
+    Err.Raise 5, , "Dimension layout has too many occupied lanes."
+End Function
+
+Private Function BomNumber(value As Double) As String
+    BomNumber = CStr(Round(value, 3))
+End Function
+
+Private Function FitOpeningLabelSize(widthMm As Double, heightMm As Double, drawScale As Double, captionText As String) As Double
+    Dim h As Double, limit As Double
+    h = heightMm * MM * drawScale * 0.065
+    If h < 0.0025 Then h = 0.0025
+    If h > 0.004 Then h = 0.004
+    limit = widthMm * MM * drawScale * 0.8 / (0.6 * (Len(captionText) + 1))
+    If limit < h Then h = limit
+    If h < 0.0018 Then h = 0.0018
+    FitOpeningLabelSize = h
+End Function
+
+Private Function ViewCaption(face As String, service As String, connection As String, topFace As String, bottomFace As String) As String
+    Dim row As Variant, title As String
+    row = Array(FaceIndex(VectorFace(CrossVector(FaceVector(topFace), FaceVector(service)))), FaceIndex(service), FaceIndex(VectorFace(ScaleVector(CrossVector(FaceVector(topFace), FaceVector(service)), -1#))), FaceIndex(OppositeFace(service)))
+    If face = topFace Then
+        title = "Вид сверху"
+    ElseIf face = bottomFace Then
+        title = "Вид снизу"
+    Else
+    Select Case FaceIndex(face)
+        Case row(0): title = "Вид справа"
+        Case row(1): title = "Вид спереди"
+        Case row(2): title = "Вид слева"
+        Case row(3): title = "Вид сзади"
+        Case Else
+            title = "Вид " & face
+    End Select
+    End If
+    If face = service Then title = title & " (сторона обслуживания)"
+    If face = connection Then title = title & " (сторона подключения)"
+    ViewCaption = title
+End Function
+
+Private Sub AddRemovableNote(doc As Object, drw As Object, view As Object, x As Double, y As Double, componentName As String)
+    Dim note As Object, ann As Object, sd As Object, chosen As Object, records As Collection
+    Dim item As Variant, best As Double, score As Double, tx As Double, ty As Double, px As Double, py As Double
+    Set records = VisibleStraightEdges(view)
+    best = 1E+30
+    For Each item In records
+        If StrComp(CStr(item(6)), componentName, vbTextCompare) = 0 Then
+            If item(1) Then
+                tx = item(2): ty = MaxDouble(item(3), MinDouble(y, item(4)))
+            Else
+                ty = item(2): tx = MaxDouble(item(3), MinDouble(x, item(4)))
+            End If
+            score = (tx - x) ^ 2 + (ty - y) ^ 2
+            If score < best Then
+                best = score: Set chosen = item(0): px = tx: py = ty
+            End If
+        End If
+    Next item
+    If chosen Is Nothing Then Err.Raise 5, , "No visible rail edge: " & componentName
+    doc.ClearSelection2 True
+    Set sd = doc.SelectionManager.CreateSelectData
+    Set sd.view = view
+    sd.X = px: sd.Y = py: sd.Z = 0#
+    If Not chosen.Select4(False, sd) Then Err.Raise 5, , "Cannot select rail: " & componentName
+    Set note = doc.InsertNote("С")
+    If note Is Nothing Then Err.Raise 5, , "Cannot insert rail note"
+    note.SetHeight 0.0035
+    Set ann = note.GetAnnotation
+    If ann.SetLeader3(2, 0, False, False, False, False) <> 0 Then Err.Raise 5, , "Cannot set rail leader"
+    ann.SetPosition2 px + 0.016, py + 0.012, 0#
+    ann.SetArrowHeadStyleAtIndex 0, 1
+    AttachToView doc, drw, view, ann
+    If ann.GetLeaderCount < 1 Or ann.GetAttachedEntityCount3 < 1 Then Err.Raise 5, , "Missing rail leader: " & componentName
+    doc.ClearSelection2 True
+End Sub
