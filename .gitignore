@@ -25,3 +25,6 @@ source_*.txt
 camera.txt
 error.txt
 *_окна*
+
+!/FrameWindows.swp
+recognize.previous.py

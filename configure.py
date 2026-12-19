@@ -16,3 +16,6 @@ if source:
         if not dest.exists():shutil.copy2(source,dest)
 else:print('Local A2 template missing. Copy A2-A-1 (Iliushenko).slddrt next to Setup.cmd and repeat setup before drawing.')
 activate(folder,root)
+if folder!=root:
+    from updater import apply_version
+    apply_version(root,folder)

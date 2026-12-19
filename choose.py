@@ -28,6 +28,11 @@ def choose():
     if n<0:raise OSError('Не удалось открыть выбор профиля')
     return n
 if __name__=='__main__':
+    try:
+        updater.apply_version(updater.HOME,ROOT)
+    except Exception as exc:
+        updater.message('',0,'Не удалось установить FrameWindows.swp. Закройте редактор макроса и повторите запуск Start.swb. '+str(exc))
+        sys.exit(0)
     while True:
         n=choose()
         if n!=6:sys.exit(n+100 if n else 0)

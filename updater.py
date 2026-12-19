@@ -43,7 +43,7 @@ def get(path,key):
         return data
 
 def message(tag,code,detail=''):
-    text=detail or ('Установлена последняя версия '+tag+'.' if code==0 else 'Установлена '+tag+'. Запустите Start.swb повторно. Старые вкладки каркасов закройте.')
+    text=detail or ('Установлена последняя версия '+tag+'.' if code==0 else 'Установлена '+tag+'. Запустите макрос повторно. Старые вкладки каркасов закройте.')
     ctypes.windll.user32.MessageBoxW(None,text,'FrameWindows · Обновление',0x10000+(48 if detail else 64))
 
 def unpack(blob,folder,tag,digest):
@@ -77,6 +77,54 @@ def atomic(path,data):
         os.replace(tmp,path)
     finally:tmp.unlink(missing_ok=True)
 
+def active_folder(home):
+    line=(home/'Start.swb').read_text('cp1251').splitlines()[0]
+    if line=="' FW .":return home
+    if not re.fullmatch(r"' FW versions/R\d+-[a-f0-9]{8}",line):raise ValueError('Неизвестная версия Start.swb')
+    return home/line[5:]
+
+def swp_bytes(folder):
+    macro=(folder/'FrameWindows.swp').read_bytes()
+    if len(macro)<512 or not macro.startswith(bytes.fromhex('D0CF11E0A1B11AE1')):
+        raise ValueError('Некорректный FrameWindows.swp')
+    manifest=json.loads((folder/'manifest.json').read_bytes())
+    if hashlib.sha256(macro).hexdigest()!=manifest['FrameWindows.swp']:raise ValueError('Изменён FrameWindows.swp')
+    return macro
+
+def sync_swp(folder,home,wait=False):
+    import time
+    target=home/'FrameWindows.swp'
+    if folder==home and target.is_file():return
+    source=swp_bytes(folder)
+    if target.exists():
+        current=target.read_bytes()
+        if current==source:return
+        atomic(home/'FrameWindows.previous.swp',current)
+    for n in range(61 if wait else 1):
+        try:
+            if active_folder(home)!=folder:return
+            atomic(target,source)
+            return
+        except PermissionError:
+            if not wait or n==60:raise
+            time.sleep(1)
+
+def apply_version(home,folder):
+    # R24 knows only Start.swb. Its first run of this release completes migration.
+    if active_folder(home)!=folder:return
+    if folder!=home:
+        src=(folder/'recognize.py').read_bytes()
+        dest=home/'recognize.py'
+        if dest.read_bytes()!=src:
+            atomic(home/'recognize.previous.py',dest.read_bytes())
+            atomic(dest,src)
+        for name in ('rollback.py','Rollback.cmd'):
+            if not (home/name).exists() or (home/name).read_bytes()!=(folder/name).read_bytes():atomic(home/name,(folder/name).read_bytes())
+    sync_swp(folder,home)
+
+def deferred_swp(folder):
+    subprocess.Popen([str(Path(sys.executable).with_name('pythonw.exe')),str(folder/'updater.py'),'--finish-swp'],cwd=folder,creationflags=0x08000000)
+
 def activate(folder,home):
     relative=folder.relative_to(home).as_posix()
     python=Path(sys.executable).with_name('python.exe')
@@ -95,12 +143,15 @@ def install(home,source,blob,tag,digest):
     with tempfile.TemporaryDirectory(dir=versions) as stage:
         stage=Path(stage)
         unpack(blob,stage,tag,digest)
+        swp_bytes(stage)
         for k in KEYS:
             local=source/'profiles'/k/TEMPLATE
             if local.exists():shutil.copy2(local,stage/'profiles'/k/TEMPLATE)
         dest=versions/(tag+'-'+uuid.uuid4().hex[:8])
         stage.rename(dest)
     activate(dest,home)
+    try:apply_version(home,dest)
+    except PermissionError:deferred_swp(dest)
 
 def check():
     import msvcrt
@@ -134,10 +185,36 @@ def update():
         message('',0,'Обновление не установлено. '+(str(e) if isinstance(e,(ValueError,OSError)) else type(e).__name__))
     return False
 
+if __name__=='__main__' and '--finish-swp' in sys.argv:
+    import time
+    try:
+        for attempt in range(61):
+            try:
+                apply_version(HOME,ROOT)
+                break
+            except PermissionError:
+                if attempt==60:raise
+                time.sleep(1)
+    except Exception:
+        message('',0,'Закройте редактор макроса и запустите Start.swb для завершения замены FrameWindows.swp.')
+
 if __name__=='__main__' and '--rollback' in sys.argv:
     old=HOME/'Start.previous.swb'
     if not old.exists():sys.exit('No previous release')
     current=(HOME/'Start.swb').read_bytes()
     atomic(HOME/'Start.swb',old.read_bytes())
+    try:
+        prev=active_folder(HOME)
+        if prev==HOME:
+            backup=HOME/'FrameWindows.previous.swp'
+            if backup.exists():
+                expected=json.loads((HOME/'manifest.json').read_bytes()).get('FrameWindows.swp')
+                if expected and hashlib.sha256(backup.read_bytes()).hexdigest()==expected:
+                    atomic(HOME/'FrameWindows.swp',backup.read_bytes())
+        elif (prev/'FrameWindows.swp').exists():
+            apply_version(HOME,prev)
+    except Exception:
+        atomic(HOME/'Start.swb',current)
+        raise
     atomic(old,current)
     print('OK')
