@@ -193,10 +193,6 @@ Sub main()
     doc.EditRebuild3
     Set edgeCache = CreateObject("Scripting.Dictionary")
     If Not drw.ActivateSheet(sheetName) Then Err.Raise 5, , "Cannot activate drawing sheet."
-    For i = 0 To 5
-        ' Overall dimensions and captions are placed after opening lanes are known.
-    Next i
-    doc.EditRebuild3
     Dim seenH As Object, seenV As Object, keyH As String, keyV As String
     Dim wx As Double, wy As Double, ww As Double, wh As Double
     Dim hLanes As Collection, vLanes As Collection, rec As Variant, k As Long
@@ -249,7 +245,24 @@ Sub main()
         Dim drawH As Boolean, drawV As Boolean
         drawH = Not seenH.Exists(keyH): drawV = Not seenV.Exists(keyV)
         If pass22 = 1 Then
-            drawH = True: drawV = True
+            ' Keep both dimensions local to the free edge. All offsets on paper.
+            Dim shortX26 As Double, shortY26 As Double, room26 As Double
+            shortX26 = wx: shortY26 = wy
+            room26 = gap19 * MM * viewScale
+            If Abs(dx19) > 0.5 Then
+                lineX = wx - dx19 * (ww * MM * viewScale / 2# + 0.005)
+                lineY = y0 + (y1 - y0) * 0.28
+                If x1 - x0 < 0.011 Then shortX26 = wx - dx19 * ((x1 - x0) / 2# + 0.012)
+                If room26 < 0.009 Then lineX = wx - dx19 * ((x1 - x0) / 2# - 0.005)
+            Else
+                lineY = wy - dy19 * (wh * MM * viewScale / 2# + 0.005)
+                lineX = x0 + (x1 - x0) * 0.28
+                If y1 - y0 < 0.011 Then shortY26 = wy - dy19 * ((y1 - y0) / 2# + 0.012)
+                If room26 < 0.009 Then lineY = wy - dy19 * ((y1 - y0) / 2# - 0.005)
+            End If
+            stage = "Panel " & CStr(w(2))
+            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19, shortX26, shortY26
+            GoTo panelDone26
         ElseIf partial22 Then
             If Abs(dx19) > 0.5 Then drawV = False Else drawH = False
         End If
@@ -276,14 +289,10 @@ Sub main()
             End If
         End If
         stage = "Dimensions " & CStr(w(2))
-        If pass22 = 1 Then
-            stage = "Panel " & CStr(w(2))
-            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19
-        Else
-            AddOpeningDimensions doc, drw, views(ix), wx, wy, ww, wh, viewScale, False, drawH, drawV, lineY, lineX
-        End If
+        AddOpeningDimensions doc, drw, views(ix), wx, wy, ww, wh, viewScale, False, drawH, drawV, lineY, lineX
         If drawH Then seenH(keyH) = True
         If drawV Then seenV(keyV) = True
+panelDone26:
         Next pass22
     Next w
     For i = 0 To 5
@@ -302,11 +311,13 @@ Sub main()
     Next w
     AddProfileSpecification doc, drw, views(0), profile
     doc.EditRebuild3
+    doc.GraphicsRedraw2
     WriteStatus sw.GetCurrentMacroPathFolder & "\drawing_status.txt", "OK|" & sheetName & "|" & CStr(ws.count) & "|" & CStr(denominator)
     Exit Sub
 failed:
     failureMessage = stage & ": " & Err.description
     On Error Resume Next
+    doc.GraphicsRedraw2
     WriteStatus sw.GetCurrentMacroPathFolder & "\drawing_status.txt", "ERROR|" & failureMessage
 End Sub
 
@@ -571,7 +582,7 @@ Private Sub PanelDim22(doc As Object, seg As Object, ByVal hor As Boolean, ByVal
     doc.ClearSelection2 True
 End Sub
 
-Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double)
+Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double, ByVal shortX26 As Double, ByVal shortY26 As Double)
     Dim app As Object, sm As Object, sketch22 As Object, tr As Variant, k As Double
     Dim u(0 To 4) As Double, v22(0 To 4) As Double, ln(0 To 3) As Object
     Dim j As Long, x As Double, y As Double, h As Long, v As Long, reason As String
@@ -612,6 +623,10 @@ Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal 
     For j = 0 To 3
         Set ln(j) = sm.CreateLine(u(j), v22(j), 0#, u(j+1), v22(j+1), 0#)
         If ln(j) Is Nothing Then Err.Raise 5, , "Cannot create panel outline"
+        ln(j).ConstructionGeometry = False
+        ln(j).Style = 0
+        ln(j).Width = 2
+        ln(j).Color = RGB(210, 24, 108)
         If Abs(ln(j).GetLength / MM - IIf(j Mod 2 = 0, width22, height22)) > 0.005 Then Err.Raise 5, , "Panel scale mismatch"
     Next j
     sm.AddToDB = oldDb
@@ -621,8 +636,8 @@ Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal 
     For j = 0 To 3
         Join22 doc, ln(j), ln((j+1) Mod 4)
     Next j
-    PanelDim22 doc, ln(h), True, cx, dimY, width22, (Abs(dirY) > 0.5)
-    PanelDim22 doc, ln(v), False, dimX, cy, height22, (Abs(dirX) > 0.5)
+    PanelDim22 doc, ln(h), True, shortX26, dimY, width22, (Abs(dirY) > 0.5)
+    PanelDim22 doc, ln(v), False, dimX, shortY26, height22, (Abs(dirX) > 0.5)
     For j = 0 To 3
         If j <> free22 Then Tie22 doc, vw, ln(j), support(j), True
     Next j

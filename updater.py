@@ -153,7 +153,51 @@ def install(home,source,blob,tag,digest):
     try:apply_version(home,dest)
     except PermissionError:deferred_swp(dest)
 
+import threading
+TITLE26='FrameWindows · Проверка обновлений'
+def focus_check():
+    user=ctypes.WinDLL('user32')
+    user.FindWindowW.restype=ctypes.c_void_p
+    hwnd=user.FindWindowW('Static',TITLE26)
+    if hwnd:
+        user.SetForegroundWindow(ctypes.c_void_p(hwnd))
+        return True
+    return False
+
+def progress26(stop,ready):
+    u=ctypes.WinDLL('user32')
+    u.CreateWindowExW.restype=ctypes.c_void_p
+    w,h=410,105
+    x=(u.GetSystemMetrics(0)-w)//2
+    y=(u.GetSystemMetrics(1)-h)//2
+    hwnd=ctypes.c_void_p(u.CreateWindowExW(0x88,'Static',TITLE26,0x80C00000,x,y,w,h,None,None,None,None))
+    if hwnd:
+        u.CreateWindowExW(0,'Static','Проверяю обновления… Подождите.',0x50000201,0,0,w,h-34,hwnd,None,None,None)
+        u.ShowWindow(hwnd,5)
+        u.UpdateWindow(hwnd)
+    ready.set()
+    msg=ctypes.create_string_buffer(80)
+    while not stop.wait(.04):
+        while u.PeekMessageW(msg,None,0,0,1):
+            u.TranslateMessage(msg)
+            u.DispatchMessageW(msg)
+    if hwnd:u.DestroyWindow(hwnd)
+
 def check():
+    if focus_check():return None
+    stop,ready=threading.Event(),threading.Event()
+    thread=threading.Thread(target=progress26,args=(stop,ready),daemon=True)
+    thread.start()
+    ready.wait(1)
+    try:
+        result=check_release()
+    finally:
+        stop.set()
+        thread.join(1)
+    if result:message(result,1)
+    return bool(result)
+
+def check_release():
     import msvcrt
     with (HOME/'update.lock').open('a+b') as lock:
         lock.seek(0)
@@ -170,12 +214,13 @@ def check():
         if not digest:raise ValueError('Нет контрольной суммы выпуска.')
         blob=get('/zipball/'+tag,key)
         install(HOME,ROOT,blob,tag,digest[1])
-        message(tag,1)
-        return True
+        return tag
 
 def update():
     try:
-        if check():return True
+        checked=check()
+        if checked is None:return False
+        if checked:return True
         message(version(ROOT),0)
     except error.HTTPError as e:
         message('',0,'GitHub '+str(e.code)+'. Проверьте вход и право чтения закрытого FrameWindows. Текущая версия сохранена.')

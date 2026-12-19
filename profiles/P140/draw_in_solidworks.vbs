@@ -181,6 +181,22 @@ Sub FinishTable(ByVal drawing,ByVal sheetName)
     Set t=t.GetNext
   Loop
   If t Is Nothing Then Err.Raise 5,"R8","No profile table"
+  Dim ann26,old26,err26,msg26
+  Set ann26=t.GetAnnotation
+  old26=ann26.Visible
+  On Error Resume Next
+  ann26.Visible=3
+  Err.Clear
+  Fill26 drawing,t
+  err26=Err.Number:msg26=Err.Description
+  ann26.Visible=old26
+  On Error GoTo 0
+  If err26<>0 Then Err.Raise err26,"BOM",msg26
+  drawing.EditRebuild3
+End Sub
+Sub Fill26(ByVal drawing,ByVal t)
+  Dim fmt,r,c,a,b,part,qty,mm,total1,total2,group,mainQty,firstMain,firstBar
+  Dim ann,wide,tall,space,xPos,rowH,ok,values
   Dim split17,early17,hasBar17
   split17=-1:early17=-1:hasBar17=False
   firstMain=-1:firstBar=t.RowCount:mainQty=0
@@ -257,15 +273,20 @@ Sub FinishTable(ByVal drawing,ByVal sheetName)
   t.SetCellTextOrientation 0,3,False,False,0
   Dim widths,visibleRows,pass,maxChars,target,extra
   visibleRows=0:maxChars=0
-  For r=0 To t.RowCount-1
+  Dim rowCount26,colCount26
+  rowCount26=t.RowCount
+  colCount26=t.ColumnCount
+  For c=0 To colCount26-1
+    ok=t.SetCellTextFormat(0,c,False,fmt)
+    ok=t.SetLockColumnWidth(c,False)
+  Next
+  For r=0 To rowCount26-1
     If Not t.RowHidden(r) Then visibleRows=visibleRows+1
     If r>=3 And r<>firstMain And r<>firstBar Then
       If Len(t.DisplayedText(r,1))>maxChars Then maxChars=Len(t.DisplayedText(r,1))
     End If
-    For c=0 To t.ColumnCount-1
-      If Len(Trim(t.DisplayedText(r,c)))>0 Then ok=t.SetCellTextFormat(r,c,False,fmt)
-    Next
     ok=t.SetLockRowHeight(r,False)
+    ok=t.SetRowVerticalGap(r,0.00001)
   Next
   xPos=0.584
   extra=0
@@ -276,8 +297,7 @@ Sub FinishTable(ByVal drawing,ByVal sheetName)
     If pass=2 Then widths=Array(0.014,0.052+extra,0.024,0.014,0.024,0.023,0.03)
     wide=0
     For c=0 To t.ColumnCount-1
-      ok=t.SetLockColumnWidth(c,False)
-      ok=t.SetColumnWidth(c,CDbl(widths(c)),0)
+      If pass<>1 Then ok=t.SetColumnWidth(c,CDbl(widths(c)),0)
       wide=wide+t.GetColumnWidth(c)
     Next
     space=RoomBelow(drawing,xPos-wide,xPos)
@@ -285,12 +305,10 @@ Sub FinishTable(ByVal drawing,ByVal sheetName)
     If target>0.007 Then target=0.007
     If target<0.0058 Or pass>0 Then target=0.0058
     For r=0 To t.RowCount-1
-      ok=t.SetRowVerticalGap(r,0.00001)
       rowH=target
       If r=0 Then rowH=0.008
       ok=t.SetRowHeight(r,rowH,0)
     Next
-    drawing.EditRebuild3
     tall=0:wide=0
     For c=0 To t.ColumnCount-1
       wide=wide+t.GetColumnWidth(c)
@@ -303,7 +321,6 @@ Sub FinishTable(ByVal drawing,ByVal sheetName)
   Next
   manualFit=(tall>space)
   If Not ann.SetPosition2(xPos,0.41,0) Then Err.Raise 5,"R8","Cannot position table"
-  drawing.EditRebuild3
   If t.ColumnCount<>7 Or NumberIn(t.DisplayedText(1,5))<>cutsMain Or NumberIn(t.DisplayedText(2,5))<>cutsBar Then Err.Raise 5,"R10","Cut count mismatch"
 End Sub
 Sub AddDividerTitle17(ByVal tbl, ByVal atRow)
