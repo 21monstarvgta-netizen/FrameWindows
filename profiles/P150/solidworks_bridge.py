@@ -43,7 +43,7 @@ def prepare_font(record, spec):
     lines=[record['assembly'],str(mm)]
     for w in spec['windows']:
         win=items[w['id']]
-        center19,size19,_=partial19(win,w.get('partial'))
+        center19,size19,_=partial19(win,None)
         name=w['name']
         if not name or any(ord(ch)<32 for ch in name):raise ValueError('Проверьте имена окон')
         lines.append('\t'.join([name]+[str(round(v,6)) for v in center19+size19]))

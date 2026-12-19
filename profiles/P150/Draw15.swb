@@ -230,7 +230,14 @@ Sub main()
             nx19 = wx + dx19 * gap19 * MM * viewScale / 2#
             ny19 = wy + dy19 * gap19 * MM * viewScale / 2#
         End If
+        Dim midX28 As Double, midY28 As Double
+        midX28 = wx: midY28 = wy
         labelSize = windowFont
+        If UBound(w) >= 13 And labelSize <= 0 Then
+            labelSize = MaxDouble(0.0025, MinDouble(0.004, wh * MM * viewScale * 0.065))
+            labelSize = MinDouble(labelSize, wh * MM * viewScale * 0.44)
+            labelSize = MinDouble(labelSize, ww * MM * viewScale * 0.76 / (0.65 * (Len(CStr(w(2))) + 1)))
+        End If
         If labelSize <= 0 Then labelSize = FitOpeningLabelSize(pw19, ph19, viewScale, CStr(w(2)))
         If UBound(w) < 13 Then AddNote doc, drw, views(ix), CStr(w(2)), nx19, ny19, labelSize
         partial22 = (UBound(w) >= 13)
@@ -261,7 +268,7 @@ Sub main()
                 If room26 < 0.009 Then lineY = wy - dy19 * ((y1 - y0) / 2# - 0.005)
             End If
             stage = "Panel " & CStr(w(2))
-            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19, shortX26, shortY26, CStr(w(2)), windowFont, room26
+            PanelRect22 doc, drw, views(ix), wx, wy, ww, wh, lineX, lineY, dx19, dy19, shortX26, shortY26, CStr(w(2)), labelSize, midX28, midY28
             GoTo panelDone26
         ElseIf partial22 Then
             If Abs(dx19) > 0.5 Then drawV = False Else drawH = False
@@ -582,7 +589,7 @@ Private Sub PanelDim22(doc As Object, seg As Object, ByVal hor As Boolean, ByVal
     doc.ClearSelection2 True
 End Sub
 
-Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double, ByVal shortX26 As Double, ByVal shortY26 As Double, ByVal caption27 As String, ByVal font27 As Double, ByVal gap27 As Double)
+Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal cx As Double, ByVal cy As Double, ByVal width22 As Double, ByVal height22 As Double, ByVal dimX As Double, ByVal dimY As Double, ByVal dirX As Double, ByVal dirY As Double, ByVal shortX26 As Double, ByVal shortY26 As Double, ByVal caption27 As String, ByVal font27 As Double, ByVal tx27 As Double, ByVal ty27 As Double)
     Dim app As Object, sm As Object, sketch22 As Object, tr As Variant, k As Double
     Dim u(0 To 4) As Double, v22(0 To 4) As Double, ln(0 To 3) As Object
     Dim j As Long, x As Double, y As Double, h As Long, v As Long, reason As String
@@ -625,7 +632,7 @@ Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal 
         If ln(j) Is Nothing Then Err.Raise 5, , "Cannot create panel outline"
         ln(j).ConstructionGeometry = False
         ln(j).Style = 0
-        ln(j).Width = 2
+        ln(j).Width = 4
         ln(j).Color = RGB(210, 24, 108)
         If Abs(ln(j).GetLength / MM - IIf(j Mod 2 = 0, width22, height22)) > 0.005 Then Err.Raise 5, , "Panel scale mismatch"
     Next j
@@ -642,18 +649,10 @@ Private Sub PanelRect22(doc As Object, drw As Object, ByVal vw As Object, ByVal 
         If j <> free22 Then Tie22 doc, vw, ln(j), support(j), True
     Next j
     Tie22 doc, vw, ln(free22), ln((free22+2) Mod 4), False
-    Dim ax27 As Double, ay27 As Double, tx27 As Double, ty27 As Double, offset27 As Double
+    Dim ax27 As Double, ay27 As Double
     ax27 = cx - dirX * width22 * k / 2#
     ay27 = cy - dirY * height22 * k / 2#
     If font27 <= 0 Then font27 = 0.0035
-    offset27 = MaxDouble(0.009, MinDouble(gap27 * 0.65, 0.018))
-    If Abs(dirX) > 0.5 Then
-        tx27 = ax27 - dirX * MaxDouble(offset27, 0.008 + Len(caption27) * font27 * 0.34)
-        ty27 = cy + MaxDouble(0.004, MinDouble(0.009, height22 * k * 0.21))
-    Else
-        tx27 = cx + MaxDouble(0.006, MinDouble(0.012, width22 * k * 0.21))
-        ty27 = ay27 - dirY * offset27
-    End If
     PanelNote27 doc, drw, vw, ln(free22), caption27, font27, ax27, ay27, tx27, ty27
     GoTo done22
 fail22:
