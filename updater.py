@@ -1,4 +1,4 @@
-"""FrameWindows: private GitHub releases. No repository credentials stored here."""
+"""FrameWindows: public GitHub releases. No repository credentials stored here."""
 import ctypes, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, uuid, zipfile
 from pathlib import Path
 from urllib import request, error, parse
@@ -16,18 +16,6 @@ def version(folder):
     if not re.fullmatch('R[1-9][0-9]{0,7}',tag):raise ValueError('Повреждён номер сборки.')
     return tag
 
-def credential():
-    exe=next((p for p in (Path(os.getenv('ProgramFiles','C:/Program Files'))/'Git/cmd/git.exe',Path(os.getenv('LOCALAPPDATA',''))/'Programs/Git/cmd/git.exe') if p.is_file()),None) or shutil.which('git.exe')
-    if not exe:raise ValueError('Для закрытого репозитория установите Git for Windows с Git Credential Manager. Затем повторите проверку.')
-    def git(args,data=b''):
-        return subprocess.run([str(exe),*args],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd=Path(os.environ['SystemRoot']),creationflags=0x08000000,timeout=150,env=dict(os.environ,GIT_TERMINAL_PROMPT='0'))
-    known=git(['credential-manager','github','list']).stdout.decode(errors='ignore').splitlines()
-    account=('username='+OWNER+'\n') if OWNER in known else ''
-    out=git(['credential','fill'],('protocol=https\nhost=github.com\n'+account+'\n').encode())
-    key=dict(l.split(b'=',1) for l in out.stdout.splitlines() if b'=' in l).get(b'password')
-    if out.returncode or not key:raise ValueError('Войдите в GitHub через Git Credential Manager с правом чтения FrameWindows.')
-    return key.decode('ascii')
-
 class Download(request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
         u=parse.urlsplit(newurl)
@@ -36,7 +24,7 @@ class Download(request.HTTPRedirectHandler):
 
 def get(path,key):
     req=request.Request(API+path,headers={'User-Agent':'FrameWindows','Accept':'application/vnd.github+json'})
-    req.add_unredirected_header('Authorization','Bearer '+key)
+    if key:req.add_unredirected_header('Authorization','Bearer '+key)
     with request.build_opener(Download()).open(req,timeout=50) as r:
         data=r.read(LIMIT+1)
         if len(data)>LIMIT:raise ValueError('Архив слишком большой.')
@@ -205,7 +193,7 @@ def check_release():
         except OSError:raise ValueError('Проверка уже запущена.')
         head=(HOME/'Start.swb').read_text('cp1251').splitlines()[0]
         if head!="' FW "+ROOT.relative_to(HOME).as_posix():raise ValueError('Версия изменилась. Запустите Start.swb ещё раз.')
-        key=credential()
+        key=None
         release=json.loads(get('/releases/latest',key))
         tag=release['tag_name']
         if not re.fullmatch('R[1-9][0-9]{0,7}',tag):raise ValueError('Неверный номер версии.')
@@ -223,7 +211,7 @@ def update():
         if checked:return True
         message(version(ROOT),0)
     except error.HTTPError as e:
-        message('',0,'GitHub '+str(e.code)+'. Проверьте вход и право чтения закрытого FrameWindows. Текущая версия сохранена.')
+        message('',0,'GitHub '+str(e.code)+'. Проверьте доступ к GitHub и лимит запросов. Текущая версия сохранена.')
     except (error.URLError,TimeoutError,subprocess.TimeoutExpired):
         message('',0,'GitHub недоступен или время ожидания истекло. Текущая версия сохранена.')
     except Exception as e:
